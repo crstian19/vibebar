@@ -23,14 +23,16 @@ fn find_cpu_hwmon() -> Option<PathBuf> {
 }
 
 pub fn init(container: &gtk4::Box) {
+    let Ok(mut sys) = System::new() else {
+        return;
+    };
+
     let btn = ui::empty_button();
     container.append(&btn);
 
     btn.connect_clicked(|_| {
         let _ = Command::new("footclient").arg("-e").arg("btop").spawn();
     });
-
-    let mut sys = System::new();
     let mut last_label = String::new();
 
     let cpu_hwmon = find_cpu_hwmon();
@@ -56,7 +58,7 @@ pub fn init(container: &gtk4::Box) {
             .cpus()
             .iter()
             .map(|cpu| {
-                let usage = cpu.cpu_usage();
+                let usage = cpu.usage();
                 match usage {
                     u if u < 12.5 => " ",
                     u if u < 25.0 => "▂",

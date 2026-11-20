@@ -4,10 +4,12 @@ use std::time::Duration;
 use sysinfo::System;
 
 pub fn init(container: &gtk4::Box) {
+    let Ok(mut sys) = System::new() else {
+        return;
+    };
+
     let btn = ui::empty_button();
     container.append(&btn);
-
-    let mut sys = System::new();
     let mut last_label = String::new();
 
     let mut update = move || {
