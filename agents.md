@@ -60,7 +60,7 @@ center: workspaces
 right:  (hexpand spacer)  mpris  scripts  network  aqi  battery  brightness  power_profile  mic  volume  clock  tray
 ```
 
-`gtk4::SizeGroup` keeps left and right boxes the same width for the ultrawide-centered layout. The right box starts with an `hexpand` spacer that pushes modules to the right edge. CSS adds `padding: 0 1280px` to `#main-container` for the ultrawide centering.
+`gtk4::SizeGroup` keeps left and right boxes the same width for the ultrawide-centered layout. The right box starts with an `hexpand` spacer that pushes modules to the right edge. GDK reads each output’s geometry from the compositor and updates the `.ultrawide` class when it changes. CSS adds `padding: 0 1280px` only to `#main-container.ultrawide` on 32:9 monitors (1% tolerance for rounding); other aspect ratios have no side padding.
 
 ## Modules
 
@@ -257,7 +257,7 @@ Niri-specific behavior:
 | Class | Description |
 | --- | --- |
 | `*` (reset) | Font family (`Terminess Nerd Font` + Font Awesome fallbacks), 12px size, no shadows |
-| `#main-container` | Bar background `rgba(0,0,0,0.9)`, ultrawide padding `0 1280px` |
+| `#main-container` | Bar background `rgba(0,0,0,0.9)`, no padding by default; `.ultrawide` adds `0 1280px` |
 | `.btn` | Base class for module buttons (`all: unset`, `padding: 0 10px`, `min-height: 24px`) |
 | `.btn label` | Inner label padding |
 | `.btn:hover` | Hover background |
@@ -273,7 +273,7 @@ Niri-specific behavior:
 - Visible height: 24px
 - Layer surface height: 24px
 - Background: `rgba(0, 0, 0, 0.9)`
-- Main-container padding: `0 1280px`
+- Main-container padding: `0` by default, `0 1280px` on 32:9 monitors
 - Exclusive zone: 24px
 - Input region: bottom 24px (clipped dynamically to allocated height)
 

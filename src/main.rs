@@ -39,6 +39,27 @@ fn create_window(
     content.set_widget_name("main-container");
     content.set_height_request(BAR_HEIGHT);
 
+    // GDK gets per-output geometry directly from the Wayland compositor.
+    // Allow for rounding in logical dimensions when fractional scaling is used.
+    let update_padding = |monitor: &gdk4::Monitor, content: &gtk4::CenterBox| {
+        let geometry = monitor.geometry();
+        let width = f64::from(geometry.width());
+        let height = f64::from(geometry.height());
+        let ultrawide = height > 0.0 && (width / height / (32.0 / 9.0) - 1.0).abs() < 0.01;
+        if ultrawide {
+            content.add_css_class("ultrawide");
+        } else {
+            content.remove_css_class("ultrawide");
+        }
+    };
+    update_padding(monitor, &content);
+    let weak_content = content.downgrade();
+    monitor.connect_geometry_notify(move |monitor| {
+        if let Some(content) = weak_content.upgrade() {
+            update_padding(monitor, &content);
+        }
+    });
+
     let left = Box::new(Orientation::Horizontal, 0);
     let center = Box::new(Orientation::Horizontal, 0);
     let right = Box::new(Orientation::Horizontal, 0);

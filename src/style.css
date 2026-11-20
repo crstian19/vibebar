@@ -23,8 +23,12 @@ window {
 #main-container {
     background-color: rgba(0, 0, 0, 0.9);
     margin: 0;
-    padding: 0 1280px;
+    padding: 0;
     border-radius: 0;
+}
+
+#main-container.ultrawide {
+    padding: 0 1280px;
 }
 
 /* --- Bar Elements --- */
