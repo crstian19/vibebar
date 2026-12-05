@@ -1,3 +1,4 @@
+use crate::modules::wpctl;
 use gtk4::Button;
 use gtk4::prelude::*;
 use pulse::context::subscribe::{Facility, InterestMaskSet};
@@ -13,11 +14,7 @@ pub fn init(container: &gtk4::Box) {
     container.append(&btn);
 
     btn.connect_clicked(|_| {
-        let _ = std::process::Command::new("wpctl")
-            .arg("set-mute")
-            .arg("@DEFAULT_AUDIO_SOURCE@")
-            .arg("toggle")
-            .spawn();
+        wpctl::run(["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]);
     });
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<bool>();

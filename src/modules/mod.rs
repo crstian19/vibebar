@@ -15,4 +15,5 @@ pub mod tray;
 pub mod ui;
 pub mod volume;
 pub mod workspaces;
+mod wpctl;
 pub(crate) mod xembed;
