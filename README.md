@@ -17,8 +17,8 @@ Everything that Waybar ran as a script every few seconds is native now
 and `claudebar` still run as commands. `pkill -RTMIN+N vibebar` refreshes the
 modules that had a Waybar `signal` (8 paru, 9 vpn, 13 claudebar).
 
-The bar renders with `GSK_RENDERER=cairo` unless the variable is set: same CPU
-as the GPU renderer, no Mesa/LLVM in memory and no VRAM.
+The bar renders on the GPU (GTK picks GL or Vulkan): the animations run there
+instead of on the CPU. `GSK_RENDERER=cairo` still forces software rendering.
 
 ## Running
 
