@@ -115,6 +115,13 @@ fn create_window(
         parent.append(&b);
         b
     };
+    // Optional tag to tell bars apart while comparing builds (BAR_TAG=GTK).
+    if let Ok(tag) = std::env::var("BAR_TAG") {
+        let l = gtk4::Label::new(Some(&tag));
+        l.add_css_class("bar-tag");
+        l.set_valign(gtk4::Align::Center);
+        left.append(&l);
+    }
     let sys_pill = pill(&left);
     let left = &sys_pill;
     system::disk(left, "/");
