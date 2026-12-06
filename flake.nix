@@ -33,9 +33,14 @@
           libpulseaudio
         ];
 
+        # Commands the modules call: ping, wpctl (scroll volume), pactl (mute,
+        # audioswitch), playerctl (media clicks), iproute2 (network address).
         runtimeInputs = with pkgs; [
-          brightnessctl
-          power-profiles-daemon
+          iputils
+          wireplumber
+          pulseaudio
+          playerctl
+          iproute2
         ];
       in
       {
@@ -77,18 +82,10 @@
               defaultText = lib.literalExpression "vibebar.packages.\${pkgs.system}.default";
               description = "vibebar package to run.";
             };
-
-            enablePowerProfilesDaemon = lib.mkOption {
-              type = lib.types.bool;
-              default = true;
-              description = "Enable power-profiles-daemon for the power profile module.";
-            };
           };
 
           config = lib.mkIf cfg.enable {
             environment.systemPackages = [ cfg.package ];
-            services.udev.packages = [ pkgs.brightnessctl ];
-            services.power-profiles-daemon.enable = lib.mkIf cfg.enablePowerProfilesDaemon true;
 
             systemd.user.services.vibebar = {
               Unit = {

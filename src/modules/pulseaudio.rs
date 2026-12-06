@@ -65,7 +65,8 @@ pub fn init(container: &gtk4::Box) {
         let mut acc = acc.borrow_mut();
         *acc += dy;
         while *acc <= -1.0 {
-            wpctl::run(["set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"]);
+            // Waybar's max-volume defaults to 100.
+            wpctl::run(["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]);
             *acc += 1.0;
         }
         while *acc >= 1.0 {
@@ -77,8 +78,12 @@ pub fn init(container: &gtk4::Box) {
     btn.connect_clicked(|_| ui::spawn_sh("pactl set-sink-mute @DEFAULT_SINK@ toggle"));
     ui::on_extra_clicks(
         &btn,
-        Some(Box::new(|| ui::spawn_sh("~/.config/waybar/scripts/audioswitch.sh"))),
-        Some(Box::new(|| ui::spawn_sh("pactl set-source-mute @DEFAULT_SOURCE@ toggle"))),
+        Some(Box::new(|| {
+            ui::spawn_sh("~/.config/waybar/scripts/audioswitch.sh")
+        })),
+        Some(Box::new(|| {
+            ui::spawn_sh("pactl set-source-mute @DEFAULT_SOURCE@ toggle")
+        })),
     );
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Audio>();
@@ -93,23 +98,40 @@ pub fn init(container: &gtk4::Box) {
     std::thread::spawn(move || run(tx));
 }
 
+/// Reconnects whenever the server goes away (e.g. `systemctl --user restart pipewire-pulse`).
 fn run(tx: tokio::sync::mpsc::UnboundedSender<Audio>) {
+    while !tx.is_closed() {
+        connect_once(&tx);
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
+
+fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<Audio>) {
+    let tx = tx.clone();
     let Some(mut mainloop) = Mainloop::new() else {
         return;
     };
     let Some(mut proplist) = pulse::proplist::Proplist::new() else {
         return;
     };
-    let _ = proplist.set_str(pulse::proplist::properties::APPLICATION_NAME, "vibebar-pulseaudio");
+    let _ = proplist.set_str(
+        pulse::proplist::properties::APPLICATION_NAME,
+        "vibebar-pulseaudio",
+    );
     let Some(ctx) = Context::new_with_proplist(&mainloop, "PulseaudioContext", &proplist) else {
         return;
     };
     let context = Rc::new(RefCell::new(ctx));
-    if context.borrow_mut().connect(None, ContextFlagSet::NOFLAGS, None).is_err() {
+    if context
+        .borrow_mut()
+        .connect(None, ContextFlagSet::NOFLAGS, None)
+        .is_err()
+    {
         return;
     }
     loop {
-        let _ = mainloop.iterate(false);
+        // Blocking iterate: a non-blocking one spins a core while connecting.
+        let _ = mainloop.iterate(true);
         let state = context.borrow().get_state();
         if state == pulse::context::State::Ready {
             break;
@@ -164,16 +186,25 @@ fn run(tx: tokio::sync::mpsc::UnboundedSender<Audio>) {
     };
     refresh();
     let refresh = Rc::new(refresh);
-    context.borrow_mut().set_subscribe_callback(Some(Box::new(move |fac, _, _| {
-        if matches!(fac, Some(Facility::Sink | Facility::Source | Facility::Server)) {
-            refresh();
-        }
-    })));
+    context
+        .borrow_mut()
+        .set_subscribe_callback(Some(Box::new(move |fac, _, _| {
+            if matches!(
+                fac,
+                Some(Facility::Sink | Facility::Source | Facility::Server)
+            ) {
+                refresh();
+            }
+        })));
     context.borrow_mut().subscribe(
         InterestMaskSet::SINK | InterestMaskSet::SOURCE | InterestMaskSet::SERVER,
         |_| {},
     );
-    let _ = mainloop.run();
+    loop {
+        if mainloop.iterate(true).is_error() || !context.borrow().get_state().is_good() {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -182,14 +213,52 @@ mod tests {
 
     #[test]
     fn view_cases() {
-        let base = Audio { volume: 40, ..Default::default() };
+        let base = Audio {
+            volume: 40,
+            ..Default::default()
+        };
         let cases = [
             ("low volume", base.clone(), "\u{f130} \u{f027} 40%"),
-            ("high volume", Audio { volume: 50, ..base.clone() }, "\u{f130} \u{f028} 50%"),
-            ("mic muted", Audio { mic_muted: true, ..base.clone() }, "\u{f131} \u{f027} 40%"),
-            ("sink muted", Audio { muted: true, ..base.clone() }, "\u{f130}  \u{f6a9} Muted"),
-            ("bluetooth", Audio { bluetooth: true, ..base.clone() }, "\u{f130}  \u{f027}\u{f294} 40%"),
-            ("headphones port", Audio { port: "analog-output-headphones".into(), ..base.clone() }, "\u{f130} \u{f025} 40%"),
+            (
+                "high volume",
+                Audio {
+                    volume: 50,
+                    ..base.clone()
+                },
+                "\u{f130} \u{f028} 50%",
+            ),
+            (
+                "mic muted",
+                Audio {
+                    mic_muted: true,
+                    ..base.clone()
+                },
+                "\u{f131} \u{f027} 40%",
+            ),
+            (
+                "sink muted",
+                Audio {
+                    muted: true,
+                    ..base.clone()
+                },
+                "\u{f130}  \u{f6a9} Muted",
+            ),
+            (
+                "bluetooth",
+                Audio {
+                    bluetooth: true,
+                    ..base.clone()
+                },
+                "\u{f130}  \u{f027}\u{f294} 40%",
+            ),
+            (
+                "headphones port",
+                Audio {
+                    port: "analog-output-headphones".into(),
+                    ..base.clone()
+                },
+                "\u{f130} \u{f025} 40%",
+            ),
         ];
         for (name, a, want) in cases {
             assert_eq!(view(&a), want, "{name}");

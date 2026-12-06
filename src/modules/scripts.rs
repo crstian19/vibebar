@@ -124,26 +124,48 @@ pub fn init(container: &gtk4::Box, script: Script) {
     });
 }
 
+/// A hung script (network stall, pacman lock) must not freeze its module.
+const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+
 async fn run_command(command: &str) -> Option<Output> {
-    let output = Command::new("sh")
+    let child = Command::new("sh")
         .arg("-c")
         .arg(command)
         .kill_on_drop(true)
-        .output()
-        .await
-        .ok()?;
+        .output();
+    let output = tokio::time::timeout(RUN_TIMEOUT, child).await.ok()?.ok()?;
     Some(parse_output(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// Parses one run of a script. Waybar keeps only the last line of output.
+/// Parses one run of a script with Waybar's contract: a JSON object (the whole
+/// output or its last line, for scripts that stream), or plain text where line
+/// 1 is the text, line 2 the tooltip and line 3 the class.
 pub fn parse_output(stdout: &str) -> Output {
-    let line = stdout.trim().lines().last().unwrap_or("").trim();
-    let Ok(serde_json::Value::Object(json)) = serde_json::from_str::<serde_json::Value>(line)
-    else {
-        return Output {
-            text: line.to_string(),
-            ..Output::default()
-        };
+    let trimmed = stdout.trim();
+    let last = trimmed.lines().last().unwrap_or("").trim();
+    if let Some(out) = parse_json(trimmed).or_else(|| parse_json(last)) {
+        return out;
+    }
+    let mut lines = trimmed.lines().map(str::trim);
+    let text = lines.next().unwrap_or("").to_string();
+    let tooltip = lines.next().filter(|t| !t.is_empty()).map(str::to_string);
+    let class = lines
+        .next()
+        .unwrap_or("")
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_string();
+    Output {
+        text,
+        tooltip,
+        class,
+    }
+}
+
+fn parse_json(s: &str) -> Option<Output> {
+    let serde_json::Value::Object(json) = serde_json::from_str::<serde_json::Value>(s).ok()? else {
+        return None;
     };
     let text = match json.get("text") {
         Some(serde_json::Value::String(s)) => s.trim().to_string(),
@@ -166,11 +188,11 @@ pub fn parse_output(stdout: &str) -> Output {
     };
     // GTK takes one class per call; keep the first so swap_class stays simple.
     let class = class.split_whitespace().next().unwrap_or("").to_string();
-    Output {
+    Some(Output {
         text,
         tooltip,
         class,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -180,29 +202,75 @@ mod tests {
     #[test]
     fn parse_output_cases() {
         let cases = [
-            ("plain text", "12\n", Output { text: "12".into(), ..Default::default() }),
+            (
+                "plain text",
+                "12\n",
+                Output {
+                    text: "12".into(),
+                    ..Default::default()
+                },
+            ),
             ("empty", "", Output::default()),
             (
                 "json with tooltip and class",
                 r#"{"text":"<b>on</b>","tooltip":"hi\nthere","class":"exit"}"#,
-                Output { text: "<b>on</b>".into(), tooltip: Some("hi\nthere".into()), class: "exit".into() },
+                Output {
+                    text: "<b>on</b>".into(),
+                    tooltip: Some("hi\nthere".into()),
+                    class: "exit".into(),
+                },
             ),
             (
                 "json class array keeps first",
                 r#"{"text":"x","class":["warning","other"]}"#,
-                Output { text: "x".into(), class: "warning".into(), ..Default::default() },
+                Output {
+                    text: "x".into(),
+                    class: "warning".into(),
+                    ..Default::default()
+                },
             ),
             (
-                "last line wins",
-                "noise\n{\"text\":\"ok\"}\n",
-                Output { text: "ok".into(), ..Default::default() },
+                "streamed json uses the last line",
+                "{\"text\":\"old\"}\n{\"text\":\"ok\"}\n",
+                Output {
+                    text: "ok".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "pretty-printed json",
+                "{\n  \"text\": \"ok\",\n  \"class\": \"warning\"\n}\n",
+                Output {
+                    text: "ok".into(),
+                    class: "warning".into(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "plain text: text, tooltip, class",
+                "3\n3 updates pending\nwarning\n",
+                Output {
+                    text: "3".into(),
+                    tooltip: Some("3 updates pending".into()),
+                    class: "warning".into(),
+                },
             ),
             (
                 "json without text is empty",
                 r#"{"tooltip":"t"}"#,
-                Output { tooltip: Some("t".into()), ..Default::default() },
+                Output {
+                    tooltip: Some("t".into()),
+                    ..Default::default()
+                },
             ),
-            ("not an object stays text", "[1,2]", Output { text: "[1,2]".into(), ..Default::default() }),
+            (
+                "not an object stays text",
+                "[1,2]",
+                Output {
+                    text: "[1,2]".into(),
+                    ..Default::default()
+                },
+            ),
         ];
         for (name, input, want) in cases {
             assert_eq!(parse_output(input), want, "{name}");

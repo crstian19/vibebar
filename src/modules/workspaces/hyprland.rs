@@ -30,14 +30,33 @@ pub(super) fn run(
     mut rx_ws: tokio::sync::mpsc::UnboundedReceiver<WorkspaceTarget>,
     tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>,
 ) {
-    let view = View { monitor, persistent, urgent: Default::default() };
+    let view = View {
+        monitor,
+        persistent,
+        urgent: Default::default(),
+    };
     let tx_actions = tx.clone();
     let view_actions = view.clone();
     std::thread::spawn(move || {
         while let Some(target) = rx_ws.blocking_recv() {
             let workspace = match target {
-                WorkspaceTarget::HyprlandId(id) => id.to_string(),
-                WorkspaceTarget::Relative(step) => format!("m{step:+}"),
+                WorkspaceTarget::HyprlandId(id) => id,
+                // Resolve against this bar's monitor: Hyprland's `m+1` would use
+                // the focused monitor, not the one under the pointer.
+                WorkspaceTarget::Relative(step) => {
+                    let Some(workspaces) = read_workspaces() else {
+                        continue;
+                    };
+                    let active = read_active_by_monitor();
+                    let shown = build_view(&view_actions, workspaces, &active);
+                    let mut ids: Vec<i64> = shown.iter().map(|w| w.sort_key).collect();
+                    ids.sort();
+                    let current = shown.iter().find(|w| w.focused).map(|w| w.sort_key);
+                    match step_target(&ids, current, step) {
+                        Some(id) => id,
+                        None => continue,
+                    }
+                }
                 _ => continue,
             };
             let _ = send_command(&format!(
@@ -122,6 +141,9 @@ fn build_view(
     let on_bar = |m: &str| view.monitor.as_deref().is_none_or(|v| v == m);
     let is_active = |m: &str, id: i64| active.iter().any(|(am, aid)| am == m && *aid == id);
     let urgent = view.urgent.lock().unwrap().clone();
+    // Ids are global in Hyprland: a persistent id that lives on another monitor
+    // must not get a fake empty button here.
+    let existing: std::collections::HashSet<i64> = workspaces.iter().map(|w| w.id).collect();
     let mut out: Vec<WorkspaceButtonData> = workspaces
         .into_iter()
         .filter(|w| on_bar(&w.monitor))
@@ -134,7 +156,7 @@ fn build_view(
         })
         .collect();
     for &id in view.persistent {
-        if !out.iter().any(|w| w.sort_key == id) {
+        if !existing.contains(&id) {
             out.push(WorkspaceButtonData {
                 target: WorkspaceTarget::HyprlandId(id),
                 name: id.to_string(),
@@ -145,6 +167,19 @@ fn build_view(
         }
     }
     out
+}
+
+/// Next (`step` > 0) or previous id after `current` in sorted `ids`, wrapping.
+fn step_target(ids: &[i64], current: Option<i64>, step: i32) -> Option<i64> {
+    if ids.is_empty() {
+        return None;
+    }
+    let n = ids.len() as i64;
+    let pos = current
+        .and_then(|c| ids.iter().position(|&i| i == c))
+        .unwrap_or(0) as i64;
+    let next = (pos + step.signum() as i64).rem_euclid(n);
+    Some(ids[next as usize])
 }
 
 /// Workspace id of the window at `address` (hex, with or without 0x).
@@ -232,26 +267,71 @@ mod tests {
     use super::*;
 
     fn ws(id: i64, monitor: &str) -> Workspace {
-        Workspace { id, name: id.to_string(), monitor: monitor.into() }
+        Workspace {
+            id,
+            name: id.to_string(),
+            monitor: monitor.into(),
+        }
     }
 
     #[test]
     fn build_view_filters_by_monitor_and_adds_persistent() {
-        let view = View { monitor: Some("DP-2".into()), persistent: &[1, 2, 3], urgent: Default::default() };
+        let view = View {
+            monitor: Some("DP-2".into()),
+            persistent: &[1, 2, 3],
+            urgent: Default::default(),
+        };
         view.urgent.lock().unwrap().insert(1);
         let got = build_view(
             &view,
             vec![ws(1, "DP-2"), ws(4, "HDMI-A-1"), ws(7, "DP-2")],
             &[("DP-2".into(), 7), ("HDMI-A-1".into(), 4)],
         );
-        let mut ids: Vec<(i64, bool, bool)> = got.iter().map(|w| (w.sort_key, w.focused, w.urgent)).collect();
+        let mut ids: Vec<(i64, bool, bool)> = got
+            .iter()
+            .map(|w| (w.sort_key, w.focused, w.urgent))
+            .collect();
         ids.sort();
-        assert_eq!(ids, vec![(1, false, true), (2, false, false), (3, false, false), (7, true, false)]);
+        assert_eq!(
+            ids,
+            vec![
+                (1, false, true),
+                (2, false, false),
+                (3, false, false),
+                (7, true, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn persistent_id_on_other_monitor_is_not_duplicated() {
+        let view = View {
+            monitor: Some("DP-2".into()),
+            persistent: &[1, 2],
+            urgent: Default::default(),
+        };
+        let got = build_view(&view, vec![ws(1, "HDMI-A-1")], &[]);
+        let ids: Vec<i64> = got.iter().map(|w| w.sort_key).collect();
+        assert_eq!(ids, vec![2], "workspace 1 lives on HDMI-A-1");
+    }
+
+    #[test]
+    fn step_target_wraps() {
+        let ids = [1, 2, 3, 5];
+        assert_eq!(step_target(&ids, Some(2), 1), Some(3));
+        assert_eq!(step_target(&ids, Some(5), 1), Some(1));
+        assert_eq!(step_target(&ids, Some(1), -1), Some(5));
+        assert_eq!(step_target(&ids, None, 1), Some(2));
+        assert_eq!(step_target(&[], Some(1), 1), None);
     }
 
     #[test]
     fn build_view_without_monitor_shows_all() {
-        let view = View { monitor: None, persistent: &[], urgent: Default::default() };
+        let view = View {
+            monitor: None,
+            persistent: &[],
+            urgent: Default::default(),
+        };
         let got = build_view(&view, vec![ws(1, "DP-2"), ws(4, "HDMI-A-1")], &[]);
         assert_eq!(got.len(), 2);
     }

@@ -70,9 +70,7 @@ fn update_workspaces(
     ws_data.sort_by_key(|ws| ws.sort_key);
 
     for ws in ws_data {
-        let btn = Button::builder()
-            .label(&ws.name)
-            .build();
+        let btn = Button::builder().label(&ws.name).build();
 
         btn.add_css_class("workspace-btn");
         btn.add_css_class("btn");
