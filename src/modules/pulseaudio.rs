@@ -1,0 +1,168 @@
+//! Waybar-style pulseaudio module: mic state + sink volume in one label.
+//! Left click mutes the sink, middle cycles the output, right mutes the mic,
+//! scroll changes the volume by 5 %.
+use crate::modules::{ui, wpctl};
+use gtk4::prelude::*;
+use gtk4::{EventControllerScroll, EventControllerScrollFlags};
+use pulse::callbacks::ListResult;
+use pulse::context::subscribe::{Facility, InterestMaskSet};
+use pulse::context::{Context, FlagSet as ContextFlagSet};
+use pulse::mainloop::standard::Mainloop;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Audio {
+    pub volume: u32,
+    pub muted: bool,
+    pub bluetooth: bool,
+    pub mic_muted: bool,
+}
+
+pub fn view(a: &Audio) -> String {
+    let source = if a.mic_muted { '\u{f131}' } else { '\u{f130}' };
+    if a.muted {
+        return format!("{source}  \u{f6a9} Muted");
+    }
+    let icon = if a.volume < 50 { '\u{f027}' } else { '\u{f028}' };
+    if a.bluetooth {
+        format!("{source}  {icon}\u{f294} {}%", a.volume)
+    } else {
+        format!("{source} {icon} {}%", a.volume)
+    }
+}
+
+pub fn init(container: &gtk4::Box) {
+    let (btn, label) = ui::label_button("");
+    btn.set_widget_name("pulseaudio");
+    container.append(&btn);
+
+    let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
+    btn.add_controller(scroll.clone());
+    let acc = Rc::new(RefCell::new(0.0));
+    scroll.connect_scroll(move |_, _, dy| {
+        let mut acc = acc.borrow_mut();
+        *acc += dy;
+        while *acc <= -1.0 {
+            wpctl::run(["set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"]);
+            *acc += 1.0;
+        }
+        while *acc >= 1.0 {
+            wpctl::run(["set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]);
+            *acc -= 1.0;
+        }
+        glib::Propagation::Stop
+    });
+    btn.connect_clicked(|_| ui::spawn_sh("pactl set-sink-mute @DEFAULT_SINK@ toggle"));
+    ui::on_extra_clicks(
+        &btn,
+        Some(Box::new(|| ui::spawn_sh("~/.config/waybar/scripts/audioswitch.sh"))),
+        Some(Box::new(|| ui::spawn_sh("pactl set-source-mute @DEFAULT_SOURCE@ toggle"))),
+    );
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Audio>();
+    glib::MainContext::default().spawn_local(async move {
+        let mut cache = String::new();
+        while let Some(a) = rx.recv().await {
+            ui::set_label(&label, &mut cache, view(&a));
+        }
+    });
+
+    std::thread::spawn(move || run(tx));
+}
+
+fn run(tx: tokio::sync::mpsc::UnboundedSender<Audio>) {
+    let Some(mut mainloop) = Mainloop::new() else {
+        return;
+    };
+    let Some(mut proplist) = pulse::proplist::Proplist::new() else {
+        return;
+    };
+    let _ = proplist.set_str(pulse::proplist::properties::APPLICATION_NAME, "vibebar-pulseaudio");
+    let Some(ctx) = Context::new_with_proplist(&mainloop, "PulseaudioContext", &proplist) else {
+        return;
+    };
+    let context = Rc::new(RefCell::new(ctx));
+    if context.borrow_mut().connect(None, ContextFlagSet::NOFLAGS, None).is_err() {
+        return;
+    }
+    loop {
+        let _ = mainloop.iterate(false);
+        let state = context.borrow().get_state();
+        if state == pulse::context::State::Ready {
+            break;
+        }
+        if !state.is_good() {
+            return;
+        }
+    }
+
+    let audio = Rc::new(RefCell::new(Audio::default()));
+    let refresh = {
+        let context = context.clone();
+        move || {
+            let tx = tx.clone();
+            let audio = audio.clone();
+            let ctx = context.clone();
+            context.borrow().introspect().get_server_info(move |info| {
+                let sink = info.default_sink_name.as_deref().map(str::to_string);
+                let source = info.default_source_name.as_deref().map(str::to_string);
+                let introspect = ctx.borrow().introspect();
+                if let Some(sink) = sink {
+                    let (tx, audio) = (tx.clone(), audio.clone());
+                    introspect.get_sink_info_by_name(&sink, move |res| {
+                        if let ListResult::Item(s) = res {
+                            let mut a = audio.borrow_mut();
+                            a.volume = (s.volume.avg().0 as f64 / 65536.0 * 100.0).round() as u32;
+                            a.muted = s.mute;
+                            a.bluetooth = s.name.as_deref().is_some_and(|n| n.starts_with("bluez"));
+                            let _ = tx.send(a.clone());
+                        }
+                    });
+                }
+                if let Some(source) = source {
+                    let (tx, audio) = (tx.clone(), audio.clone());
+                    introspect.get_source_info_by_name(&source, move |res| {
+                        if let ListResult::Item(s) = res {
+                            let mut a = audio.borrow_mut();
+                            a.mic_muted = s.mute;
+                            let _ = tx.send(a.clone());
+                        }
+                    });
+                }
+            });
+        }
+    };
+    refresh();
+    let refresh = Rc::new(refresh);
+    context.borrow_mut().set_subscribe_callback(Some(Box::new(move |fac, _, _| {
+        if matches!(fac, Some(Facility::Sink | Facility::Source | Facility::Server)) {
+            refresh();
+        }
+    })));
+    context.borrow_mut().subscribe(
+        InterestMaskSet::SINK | InterestMaskSet::SOURCE | InterestMaskSet::SERVER,
+        |_| {},
+    );
+    let _ = mainloop.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn view_cases() {
+        let base = Audio { volume: 40, ..Default::default() };
+        let cases = [
+            ("low volume", base.clone(), "\u{f130} \u{f027} 40%"),
+            ("high volume", Audio { volume: 50, ..base.clone() }, "\u{f130} \u{f028} 50%"),
+            ("mic muted", Audio { mic_muted: true, ..base.clone() }, "\u{f131} \u{f027} 40%"),
+            ("sink muted", Audio { muted: true, ..base.clone() }, "\u{f130}  \u{f6a9} Muted"),
+            ("bluetooth", Audio { bluetooth: true, ..base.clone() }, "\u{f130}  \u{f027}\u{f294} 40%"),
+        ];
+        for (name, a, want) in cases {
+            assert_eq!(view(&a), want, "{name}");
+        }
+    }
+}

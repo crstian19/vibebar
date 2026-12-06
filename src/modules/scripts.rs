@@ -1,3 +1,7 @@
+//! Waybar-style custom module: runs a command on an interval and shows its output.
+//!
+//! Stdout is either plain text or one JSON object per run with `text`, `tooltip`
+//! and `class` (string or array), the same contract as Waybar's `return-type: json`.
 use crate::modules::ui;
 use crate::runtime;
 use gtk4::prelude::*;
@@ -5,122 +9,197 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
-pub fn init(
-    container: &gtk4::Box,
-    command: &str,
-    interval_secs: u64,
-    prefix: &str,
-    click_command: Option<&str>,
-) {
-    let button = ui::button(&format!("{} ...", prefix));
+pub struct Script {
+    /// CSS name of the widget, e.g. `custom-vpn`.
+    pub name: &'static str,
+    pub command: &'static str,
+    pub interval_secs: u64,
+    /// `{}` is replaced with the text.
+    pub format: &'static str,
+    /// Whether `text` is Pango markup (Waybar `escape: false`). Otherwise it is escaped.
+    pub markup: bool,
+    pub on_click: Option<&'static str>,
+    pub on_middle: Option<&'static str>,
+    pub on_right: Option<&'static str>,
+}
+
+impl Script {
+    pub const fn new(name: &'static str, command: &'static str, interval_secs: u64) -> Self {
+        Self {
+            name,
+            command,
+            interval_secs,
+            format: "{}",
+            markup: false,
+            on_click: None,
+            on_middle: None,
+            on_right: None,
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Clone)]
+pub struct Output {
+    pub text: String,
+    pub tooltip: Option<String>,
+    pub class: String,
+}
+
+pub fn init(container: &gtk4::Box, script: Script) {
+    let (button, label) = ui::markup_button("");
+    button.set_widget_name(script.name);
+    button.set_visible(false);
     container.append(&button);
 
     let refresh = Arc::new(tokio::sync::Notify::new());
-    if let Some(click_command) = click_command {
-        let click_command = click_command.to_string();
-        let refresh = refresh.clone();
-        button.connect_clicked(move |_| {
-            let command = click_command.clone();
+    let click = |command: &'static str, refresh: Arc<tokio::sync::Notify>| {
+        move || {
             let refresh = refresh.clone();
             runtime::handle().spawn(async move {
-                match spawn_command(&command) {
+                match Command::new("sh").arg("-c").arg(command).spawn() {
                     Ok(mut child) => {
-                        if let Err(error) = child.wait().await {
-                            eprintln!("[scripts] click command failed: {error}");
-                        }
+                        let _ = child.wait().await;
                         refresh.notify_one();
                     }
                     Err(error) => eprintln!("[scripts] could not launch {command}: {error}"),
                 }
             });
-        });
+        }
+    };
+    if let Some(command) = script.on_click {
+        let f = click(command, refresh.clone());
+        button.connect_clicked(move |_| f());
     }
+    ui::on_extra_clicks(
+        &button,
+        script
+            .on_middle
+            .map(|c| Box::new(click(c, refresh.clone())) as Box<dyn Fn()>),
+        script
+            .on_right
+            .map(|c| Box::new(click(c, refresh.clone())) as Box<dyn Fn()>),
+    );
 
-    let cmd_own = command.to_string();
-    let prefix_own = prefix.to_string();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-
-    let b = button.clone();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Output>();
+    let format = script.format;
+    let markup = script.markup;
     gtk4::glib::MainContext::default().spawn_local(async move {
-        let mut last_label = String::new();
+        let mut last_markup = String::new();
+        let mut last_class = String::new();
         while let Some(out) = rx.recv().await {
-            let text = if prefix_own.is_empty() {
-                out.trim().to_string()
+            button.set_visible(!out.text.is_empty());
+            let text = if markup {
+                out.text.clone()
             } else {
-                format!("{} {}", prefix_own, out.trim())
+                ui::escape(&out.text)
             };
-            ui::set_button_label(&b, &mut last_label, text);
+            ui::set_markup(&label, &mut last_markup, format.replace("{}", &text));
+            button.set_tooltip_markup(out.tooltip.as_deref());
+            ui::swap_class(&button, &mut last_class, &out.class);
         }
     });
 
-    // Background Worker: runs commands on the shared runtime.
+    let command = script.command;
+    let interval = script.interval_secs;
     runtime::handle().spawn(async move {
-        let mut last_label = String::new();
+        let mut last = None;
         loop {
-            if let Some(display_text) = run_command(&cmd_own).await
-                && display_text != last_label
+            if let Some(out) = run_command(command).await
+                && last.as_ref() != Some(&out)
             {
-                let _ = tx.send(display_text.clone());
-                last_label = display_text;
+                let _ = tx.send(out.clone());
+                last = Some(out);
             }
-
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {},
+                _ = tokio::time::sleep(Duration::from_secs(interval)) => {},
                 _ = refresh.notified() => {},
             }
         }
     });
 }
 
-async fn run_command(command: &str) -> Option<String> {
-    if command.trim() == "checkupdates | wc -l" {
-        let output = Command::new("checkupdates").output().await.ok()?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Some(stdout.lines().count().to_string());
-    }
-
-    let output = if shell_required(command) {
-        Command::new("sh")
-            .arg("-c")
-            .arg(command)
-            .output()
-            .await
-            .ok()?
-    } else {
-        let mut parts = command.split_whitespace();
-        let program = parts.next()?;
-        Command::new(program).args(parts).output().await.ok()?
-    };
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    Some(parse_display_text(&stdout))
+async fn run_command(command: &str) -> Option<Output> {
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
+    Some(parse_output(&String::from_utf8_lossy(&output.stdout)))
 }
 
-fn spawn_command(command: &str) -> std::io::Result<tokio::process::Child> {
-    if shell_required(command) {
-        Command::new("sh").arg("-c").arg(command).spawn()
-    } else {
-        let mut parts = command.split_whitespace();
-        let Some(program) = parts.next() else {
-            return Command::new("true").spawn();
+/// Parses one run of a script. Waybar keeps only the last line of output.
+pub fn parse_output(stdout: &str) -> Output {
+    let line = stdout.trim().lines().last().unwrap_or("").trim();
+    let Ok(serde_json::Value::Object(json)) = serde_json::from_str::<serde_json::Value>(line)
+    else {
+        return Output {
+            text: line.to_string(),
+            ..Output::default()
         };
-        Command::new(program).args(parts).spawn()
+    };
+    let text = match json.get("text") {
+        Some(serde_json::Value::String(s)) => s.trim().to_string(),
+        Some(serde_json::Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    let tooltip = json
+        .get("tooltip")
+        .and_then(|t| t.as_str())
+        .filter(|t| !t.is_empty())
+        .map(str::to_string);
+    let class = match json.get("class") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Array(a)) => a
+            .iter()
+            .filter_map(|c| c.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => String::new(),
+    };
+    // GTK takes one class per call; keep the first so swap_class stays simple.
+    let class = class.split_whitespace().next().unwrap_or("").to_string();
+    Output {
+        text,
+        tooltip,
+        class,
     }
 }
 
-fn parse_display_text(stdout: &str) -> String {
-    if let Ok(json) = serde_json::from_str::<serde_json::Value>(stdout) {
-        json["text"].as_str().unwrap_or(stdout).trim().to_string()
-    } else {
-        stdout.trim().to_string()
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn shell_required(command: &str) -> bool {
-    command.chars().any(|c| {
-        matches!(
-            c,
-            '|' | '&' | ';' | '<' | '>' | '$' | '`' | '"' | '\'' | '(' | ')'
-        )
-    })
+    #[test]
+    fn parse_output_cases() {
+        let cases = [
+            ("plain text", "12\n", Output { text: "12".into(), ..Default::default() }),
+            ("empty", "", Output::default()),
+            (
+                "json with tooltip and class",
+                r#"{"text":"<b>on</b>","tooltip":"hi\nthere","class":"exit"}"#,
+                Output { text: "<b>on</b>".into(), tooltip: Some("hi\nthere".into()), class: "exit".into() },
+            ),
+            (
+                "json class array keeps first",
+                r#"{"text":"x","class":["warning","other"]}"#,
+                Output { text: "x".into(), class: "warning".into(), ..Default::default() },
+            ),
+            (
+                "last line wins",
+                "noise\n{\"text\":\"ok\"}\n",
+                Output { text: "ok".into(), ..Default::default() },
+            ),
+            (
+                "json without text is empty",
+                r#"{"tooltip":"t"}"#,
+                Output { tooltip: Some("t".into()), ..Default::default() },
+            ),
+            ("not an object stays text", "[1,2]", Output { text: "[1,2]".into(), ..Default::default() }),
+        ];
+        for (name, input, want) in cases {
+            assert_eq!(parse_output(input), want, "{name}");
+        }
+    }
 }

@@ -8,6 +8,14 @@ use std::time::Duration;
 struct Workspace {
     id: i64,
     name: String,
+    monitor: String,
+}
+
+/// Which workspaces one bar shows.
+#[derive(Clone)]
+struct View {
+    monitor: Option<String>,
+    persistent: &'static [i64],
 }
 
 pub(super) fn is_available() -> bool {
@@ -15,10 +23,14 @@ pub(super) fn is_available() -> bool {
 }
 
 pub(super) fn run(
+    monitor: Option<String>,
+    persistent: &'static [i64],
     mut rx_ws: tokio::sync::mpsc::UnboundedReceiver<WorkspaceTarget>,
     tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>,
 ) {
+    let view = View { monitor, persistent };
     let tx_actions = tx.clone();
+    let view_actions = view.clone();
     std::thread::spawn(move || {
         while let Some(target) = rx_ws.blocking_recv() {
             let WorkspaceTarget::HyprlandId(id) = target else {
@@ -28,14 +40,14 @@ pub(super) fn run(
                 "eval hl.dispatch(hl.dsp.focus({{ workspace = \"{}\" }}))",
                 id
             ));
-            send_workspaces(&tx_actions);
+            send_workspaces(&view_actions, &tx_actions);
         }
     });
 
-    send_workspaces(&tx);
+    send_workspaces(&view, &tx);
 
     let Some(events_path) = socket_path(".socket2.sock") else {
-        poll_workspaces(tx);
+        poll_workspaces(view, tx);
         return;
     };
 
@@ -43,7 +55,7 @@ pub(super) fn run(
         Ok(stream) => stream,
         Err(e) => {
             eprintln!("[workspaces] hyprland event socket failed: {}", e);
-            poll_workspaces(tx);
+            poll_workspaces(view, tx);
             return;
         }
     };
@@ -58,14 +70,14 @@ pub(super) fn run(
         }
 
         if workspace_event(&line) {
-            send_workspaces(&tx);
+            send_workspaces(&view, &tx);
         }
     }
 }
 
-fn poll_workspaces(tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>) {
+fn poll_workspaces(view: View, tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>) {
     loop {
-        send_workspaces(&tx);
+        send_workspaces(&view, &tx);
         std::thread::sleep(Duration::from_secs(2));
     }
 }
@@ -79,23 +91,62 @@ fn workspace_event(line: &str) -> bool {
         || line.starts_with("renameworkspace>>")
 }
 
-fn send_workspaces(tx: &tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>) {
+fn send_workspaces(view: &View, tx: &tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>) {
     let Some(workspaces) = read_workspaces() else {
         return;
     };
-    let active_id = read_active_workspace_id();
+    let active = read_active_by_monitor();
+    let _ = tx.send(build_view(view, workspaces, &active));
+}
 
-    let ws_data = workspaces
+fn build_view(
+    view: &View,
+    workspaces: Vec<Workspace>,
+    active: &[(String, i64)],
+) -> Vec<WorkspaceButtonData> {
+    let on_bar = |m: &str| view.monitor.as_deref().is_none_or(|v| v == m);
+    let is_active = |m: &str, id: i64| active.iter().any(|(am, aid)| am == m && *aid == id);
+    let mut out: Vec<WorkspaceButtonData> = workspaces
         .into_iter()
-        .map(|workspace| WorkspaceButtonData {
-            target: WorkspaceTarget::HyprlandId(workspace.id),
-            name: workspace.name,
-            focused: active_id == Some(workspace.id),
-            sort_key: workspace.id,
+        .filter(|w| on_bar(&w.monitor))
+        .map(|w| WorkspaceButtonData {
+            target: WorkspaceTarget::HyprlandId(w.id),
+            focused: is_active(&w.monitor, w.id),
+            name: w.name,
+            sort_key: w.id,
         })
         .collect();
+    for &id in view.persistent {
+        if !out.iter().any(|w| w.sort_key == id) {
+            out.push(WorkspaceButtonData {
+                target: WorkspaceTarget::HyprlandId(id),
+                name: id.to_string(),
+                focused: false,
+                sort_key: id,
+            });
+        }
+    }
+    out
+}
 
-    let _ = tx.send(ws_data);
+/// (monitor name, active workspace id) for every monitor.
+fn read_active_by_monitor() -> Vec<(String, i64)> {
+    let Some(val) = send_command("j/monitors")
+        .ok()
+        .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+    else {
+        return Vec::new();
+    };
+    val.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            Some((
+                m.get("name")?.as_str()?.to_string(),
+                m.get("activeWorkspace")?.get("id")?.as_i64()?,
+            ))
+        })
+        .collect()
 }
 
 fn read_workspaces() -> Option<Vec<Workspace>> {
@@ -112,16 +163,15 @@ fn read_workspaces() -> Option<Vec<Workspace>> {
                     .and_then(|name| name.as_str())
                     .map(str::to_string)
                     .unwrap_or_else(|| id.to_string());
-                Some(Workspace { id, name })
+                let monitor = w
+                    .get("monitor")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                Some(Workspace { id, name, monitor })
             })
             .collect(),
     )
-}
-
-fn read_active_workspace_id() -> Option<i64> {
-    let json = send_command("j/activeworkspace").ok()?;
-    let val: serde_json::Value = serde_json::from_str(&json).ok()?;
-    val.get("id")?.as_i64()
 }
 
 fn send_command(command: &str) -> Result<String, String> {
@@ -148,4 +198,33 @@ fn socket_path(socket_name: &str) -> Option<PathBuf> {
             .join(signature)
             .join(socket_name),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws(id: i64, monitor: &str) -> Workspace {
+        Workspace { id, name: id.to_string(), monitor: monitor.into() }
+    }
+
+    #[test]
+    fn build_view_filters_by_monitor_and_adds_persistent() {
+        let view = View { monitor: Some("DP-2".into()), persistent: &[1, 2, 3] };
+        let got = build_view(
+            &view,
+            vec![ws(1, "DP-2"), ws(4, "HDMI-A-1"), ws(7, "DP-2")],
+            &[("DP-2".into(), 7), ("HDMI-A-1".into(), 4)],
+        );
+        let mut ids: Vec<(i64, bool)> = got.iter().map(|w| (w.sort_key, w.focused)).collect();
+        ids.sort();
+        assert_eq!(ids, vec![(1, false), (2, false), (3, false), (7, true)]);
+    }
+
+    #[test]
+    fn build_view_without_monitor_shows_all() {
+        let view = View { monitor: None, persistent: &[] };
+        let got = build_view(&view, vec![ws(1, "DP-2"), ws(4, "HDMI-A-1")], &[]);
+        assert_eq!(got.len(), 2);
+    }
 }

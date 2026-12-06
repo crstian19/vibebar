@@ -287,27 +287,7 @@ pub fn init(container: &gtk4::Box) {
                 }
             }
 
-            // Sync icon and text
-            let icon = if info.conn_type == "WiFi" {
-                ""
-            } else {
-                ""
-            };
-            let display_text = if info.interface == "none" {
-                " Disconnected".to_string()
-            } else {
-                let ssid_part = info
-                    .ssid
-                    .as_deref()
-                    .map(|s| format!("{} ", s))
-                    .unwrap_or_default();
-                format!(
-                    "{} {}{}",
-                    icon,
-                    ssid_part,
-                    info.ip_cidr.split('/').next().unwrap_or("0.0.0.0")
-                )
-            };
+            let display_text = display_text(&info);
 
             if tx.send((display_text, info)).is_err() {
                 break;
@@ -405,6 +385,49 @@ mod tests {
                 is_default_route(&line.split_whitespace().collect::<Vec<_>>()),
                 expected
             );
+        }
+    }
+}
+
+/// Label text with the same formats as the old Waybar network module.
+pub fn display_text(info: &NetworkInfo) -> String {
+    if info.interface == "none" {
+        return "Disconnected \u{26a0}".to_string();
+    }
+    let ip = info.ip_cidr.split('/').next().unwrap_or("0.0.0.0");
+    if info.conn_type == "WiFi" {
+        format!("\u{f1eb} {} {}", info.ssid.as_deref().unwrap_or(""), ip)
+    } else {
+        format!("{} \u{f066}", info.ip_cidr)
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+
+    fn info(interface: &str, conn_type: &str, ssid: Option<&str>) -> NetworkInfo {
+        NetworkInfo {
+            interface: interface.into(),
+            ssid: ssid.map(Into::into),
+            conn_type: conn_type.into(),
+            ip_cidr: "192.168.1.10/24".into(),
+            strength: None,
+            frequency: None,
+            up_speed: 0,
+            down_speed: 0,
+        }
+    }
+
+    #[test]
+    fn display_text_cases() {
+        let cases = [
+            ("ethernet", info("enp5s0", "Ethernet", None), "192.168.1.10/24 \u{f066}"),
+            ("wifi", info("wlan0", "WiFi", Some("home")), "\u{f1eb} home 192.168.1.10"),
+            ("disconnected", info("none", "Disconnected", None), "Disconnected \u{26a0}"),
+        ];
+        for (name, i, want) in cases {
+            assert_eq!(display_text(&i), want, "{name}");
         }
     }
 }
