@@ -27,30 +27,38 @@ pub fn parse_rtt(out: &str) -> Option<u32> {
     num.parse().ok()
 }
 
-pub fn view(rtt: Option<u32>, ip: &str) -> String {
-    match rtt {
-        None => "No Internet \u{f057}".to_string(),
+/// (label markup, tooltip): coloured status icon and the round trip; the
+/// public IP moves to the tooltip.
+pub fn view(rtt: Option<u32>, ip: &str) -> (String, String) {
+    let tip = format!(
+        "Ping {HOST}\nPublic IP: {}",
+        if ip.is_empty() { "…" } else { ip }
+    );
+    let label = match rtt {
+        None => "<span foreground='#ff4fa3'>\u{f057}</span> offline".to_string(),
         Some(ms) => {
-            let icon = match ms {
-                0..50 => '\u{f058}',
-                50..150 => '\u{f06a}',
-                _ => '\u{f056}',
+            let (icon, color) = match ms {
+                0..50 => ('\u{f058}', "#a6e3a1"),
+                50..150 => ('\u{f06a}', "#f9e2af"),
+                _ => ('\u{f056}', "#ff4fa3"),
             };
-            ui::truncate(&format!("{icon} {ms} ms - {ip}"), 40)
+            format!("<span foreground='{color}'>{icon}</span> {ms}ms")
         }
-    }
+    };
+    (label, tip)
 }
 
 pub fn init(container: &gtk4::Box) {
-    let (btn, label) = ui::label_button("");
+    let (btn, label) = ui::markup_button("");
     btn.set_widget_name("custom-ping");
     container.append(&btn);
 
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
     glib::MainContext::default().spawn_local(async move {
         let mut cache = String::new();
-        while let Some(text) = rx.recv().await {
-            ui::set_label(&label, &mut cache, text);
+        while let Some((text, tip)) = rx.recv().await {
+            btn.set_tooltip_text(Some(&tip));
+            ui::set_markup(&label, &mut cache, text);
         }
     });
 
@@ -131,12 +139,18 @@ mod tests {
 
     #[test]
     fn view_thresholds() {
-        assert_eq!(view(None, "1.2.3.4"), "No Internet \u{f057}");
-        assert!(view(Some(49), "ip").starts_with('\u{f058}'));
-        assert!(view(Some(50), "ip").starts_with('\u{f06a}'));
-        assert!(view(Some(150), "ip").starts_with('\u{f056}'));
-        assert_eq!(view(Some(12), "1.2.3.4"), "\u{f058} 12 ms - 1.2.3.4");
-        let v6 = view(Some(15), "2001:db8:3:20:2207:6c4f:b0aa:e029");
-        assert_eq!(v6.chars().count(), 40, "max-length 40 like Waybar");
+        assert!(view(None, "1.2.3.4").0.ends_with("offline"));
+        assert!(view(Some(49), "ip").0.contains('\u{f058}'));
+        assert!(view(Some(50), "ip").0.contains('\u{f06a}'));
+        assert!(view(Some(150), "ip").0.contains('\u{f056}'));
+        assert_eq!(
+            view(Some(12), "1.2.3.4").0,
+            "<span foreground='#a6e3a1'>\u{f058}</span> 12ms"
+        );
+        assert_eq!(
+            view(Some(12), "1.2.3.4").1,
+            "Ping 1.0.0.1\nPublic IP: 1.2.3.4"
+        );
+        assert!(view(Some(12), "").1.ends_with('…'), "IP not fetched yet");
     }
 }

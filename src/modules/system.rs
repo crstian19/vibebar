@@ -1,5 +1,6 @@
 //! System modules laid out like the old Waybar config: disk, memory bars,
 //! memory, cpu and temperatures. All read procfs/sysfs directly, no subprocess.
+use crate::modules::glow::{self, Meter, Spark, Tween};
 use crate::modules::ui;
 use gtk4::prelude::*;
 use std::path::{Path, PathBuf};
@@ -15,11 +16,32 @@ fn every(secs: u64, mut f: impl FnMut() + 'static) {
     });
 }
 
+/// Module button holding a markup label followed by extra widgets (meters,
+/// graphs), the glow layout.
+fn glow_button(name: &str, extras: &[&gtk4::Widget]) -> (gtk4::Button, gtk4::Label) {
+    let label = gtk4::Label::new(None);
+    label.set_use_markup(true);
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 7);
+    row.append(&label);
+    for w in extras {
+        row.append(*w);
+    }
+    let btn = ui::empty_button();
+    btn.set_widget_name(name);
+    btn.set_child(Some(&row));
+    (btn, label)
+}
+
+/// Pango span with a colour, for the coloured icons.
+fn tint(rgb: (f64, f64, f64), text: &str) -> String {
+    format!("<span foreground='{}'>{}</span>", glow::hex(rgb), text)
+}
+
 // --- disk -----------------------------------------------------------------
 
 pub fn disk(container: &gtk4::Box, path: &'static str) {
-    let (btn, label) = ui::label_button("");
-    btn.set_widget_name("disk");
+    let meter = Meter::new(24);
+    let (btn, label) = glow_button("disk", &[meter.area.upcast_ref()]);
     container.append(&btn);
     let mut cache = String::new();
     every(30, move || {
@@ -33,7 +55,7 @@ pub fn disk(container: &gtk4::Box, path: &'static str) {
             } else {
                 0.0
             };
-            let text = format!("\u{f1c0} {:.1}GiB {}%", free / GIB, used_pct as u64);
+            let text = format!("{} {:.0}G", tint(glow::PRIMARY, "\u{f1c0}"), free / GIB);
             if text != cache {
                 btn.set_tooltip_text(Some(&format!(
                     "{:.1}GiB used out of {:.1}GiB on {} ({:.0}%)",
@@ -43,7 +65,8 @@ pub fn disk(container: &gtk4::Box, path: &'static str) {
                     used_pct
                 )));
             }
-            ui::set_label(&label, &mut cache, text);
+            meter.set(0.0, used_pct);
+            ui::set_markup(&label, &mut cache, text);
         }
     });
 }
@@ -179,50 +202,32 @@ pub fn ram_bars_view(m: &MemInfo) -> (String, &'static str, String) {
     (markup, st.class, tooltip)
 }
 
-/// Waybar's memory module: used = total - available.
-pub fn memory_text(m: &MemInfo) -> String {
-    let used = m.total.saturating_sub(m.available);
-    let pct = if m.total > 0 {
-        used as f64 * 100.0 / m.total as f64
-    } else {
-        0.0
-    };
-    format!(
-        "\u{f538} {:.1}G/{:.1}G {:.0}%",
-        used as f64 / GIB,
-        m.total as f64 / GIB,
-        pct
-    )
-}
-
-pub fn ram_bars(container: &gtk4::Box) {
-    let (btn, label) = ui::markup_button("");
-    btn.set_widget_name("custom-RAM");
+/// Memory: used GiB plus a two-layer meter (cache behind, in use in front),
+/// replacing the old character gauge and the memory text module.
+pub fn memory(container: &gtk4::Box) {
+    let meter = Meter::new(34);
+    let (btn, label) = glow_button("memory", &[meter.area.upcast_ref()]);
     container.append(&btn);
-    let (mut cache, mut class, mut tip) = (String::new(), String::new(), String::new());
+    let (mut cache, mut class) = (String::new(), String::new());
     every(10, move || {
         let Some(m) = MemInfo::read() else { return };
-        let (markup, c, tooltip) = ram_bars_view(&m);
-        ui::set_markup(&label, &mut cache, markup);
-        ui::swap_class(&btn, &mut class, c);
-        if tooltip != tip {
+        let (_, state, tooltip) = ram_bars_view(&m);
+        let used = m.used();
+        let real = (used + m.available).max(1) as f64;
+        let nocache = (used + m.shared) as f64 / real * 100.0;
+        let with_cache = (used + m.shared + m.buffers + m.cached) as f64 / real * 100.0;
+        let used_gib = m.total.saturating_sub(m.available) as f64 / GIB;
+        let text = format!(
+            "{} {:.1}G",
+            tint(glow::heat(nocache / 100.0), "\u{f538}"),
+            used_gib
+        );
+        if text != cache {
             btn.set_tooltip_text(Some(&tooltip));
-            tip = tooltip;
         }
-    });
-}
-
-pub fn memory(container: &gtk4::Box) {
-    let (btn, label) = ui::label_button("");
-    btn.set_widget_name("memory");
-    container.append(&btn);
-    let mut cache = String::new();
-    every(30, move || {
-        if let Some(m) = MemInfo::read() {
-            let used = m.total.saturating_sub(m.available) as f64 / GIB;
-            btn.set_tooltip_text(Some(&format!("{used:.1}GiB used")));
-            ui::set_label(&label, &mut cache, memory_text(&m));
-        }
+        meter.set(with_cache, nocache);
+        ui::set_markup(&label, &mut cache, text);
+        ui::swap_class(&btn, &mut class, state);
     });
 }
 
@@ -268,8 +273,8 @@ fn avg_freq_ghz(files: &[PathBuf]) -> f64 {
 }
 
 pub fn cpu(container: &gtk4::Box) {
-    let (btn, label) = ui::markup_button("");
-    btn.set_widget_name("cpu");
+    let spark = Spark::new();
+    let (btn, label) = glow_button("cpu", &[spark.area.upcast_ref()]);
     container.append(&btn);
     btn.connect_clicked(|_| ui::spawn_sh("foot htop --sort-key PERCENT_CPU"));
 
@@ -282,7 +287,22 @@ pub fn cpu(container: &gtk4::Box) {
         .collect();
     let mut last = (0u64, 0u64);
     let mut last_cores: Vec<(u64, u64)> = Vec::new();
-    let mut cache = String::new();
+    // The percentage counts up/down to each new sample instead of jumping.
+    let shown = Tween::new(0.0, 600, glow::ease_out_cubic);
+    let ghz = std::rc::Rc::new(std::cell::Cell::new(0.0));
+    let render = {
+        let label = label.clone();
+        let ghz = ghz.clone();
+        move |v: f64| {
+            label.set_markup(&format!(
+                "{} {:>2.0}% <span foreground='#8b8ba3'>{:.1}GHz</span>",
+                tint(glow::heat(v / 100.0), "\u{f2db}"),
+                v,
+                ghz.get()
+            ));
+        }
+    };
+    let render = std::rc::Rc::new(render);
     every(1, move || {
         let Ok(stat) = std::fs::read_to_string("/proc/stat") else {
             return;
@@ -310,15 +330,10 @@ pub fn cpu(container: &gtk4::Box) {
         if btn.tooltip_text().as_deref() != Some(tip.as_str()) {
             btn.set_tooltip_text(Some(&tip));
         }
-        ui::set_markup(
-            &label,
-            &mut cache,
-            format!(
-                "<span color=\"#ff8c00\">\u{f83e}</span> {:.2}GHz \u{f2db} {:.0}%",
-                avg_freq_ghz(&freq_files),
-                usage
-            ),
-        );
+        ghz.set(avg_freq_ghz(&freq_files));
+        spark.push(usage);
+        let r = render.clone();
+        shown.set(&label, usage, move |v| r(v));
     });
 }
 
@@ -359,23 +374,35 @@ pub fn temp_text(name: &str, celsius: f64, critical: f64) -> (String, &'static s
     }
 }
 
+/// Temperature coloured by heat: purple when cool, orange, pink when hot.
 pub fn temperature(container: &gtk4::Box, name: &'static str, sensor: Sensor) {
     let Some(input) = find_hwmon(&sensor) else {
         eprintln!("[temperature] no sensor for {name}");
         return;
     };
-    let (btn, label) = ui::label_button("");
-    btn.set_widget_name("temperature");
+    let (btn, label) = glow_button("temperature", &[]);
     container.append(&btn);
     let (mut cache, mut class) = (String::new(), String::new());
     every(10, move || {
         if let Some(milli) = read_number(&input) {
-            let (text, c) = temp_text(name, milli / 1000.0, 80.0);
+            let c = (milli / 1000.0).round();
+            let (_, state) = temp_text(name, c, 80.0);
+            let rgb = glow::heat((c - 35.0) / 50.0);
+            let icon = if state == "critical" {
+                "\u{f06d}"
+            } else {
+                "\u{f2c9}"
+            };
+            let text = format!(
+                "{} {}",
+                tint(rgb, icon),
+                tint(rgb, &format!("{} {c}°", name.to_lowercase()))
+            );
             if text != cache {
-                btn.set_tooltip_text(Some(&format!("{}°C", (milli / 1000.0).round())));
+                btn.set_tooltip_text(Some(&format!("{name} {c}°C")));
             }
-            ui::set_label(&label, &mut cache, text);
-            ui::swap_class(&btn, &mut class, c);
+            ui::set_markup(&label, &mut cache, text);
+            ui::swap_class(&btn, &mut class, state);
         }
     });
 }
@@ -415,12 +442,6 @@ mod tests {
         for (p, want) in cases {
             assert_eq!(bar_char(p), want, "percent {p}");
         }
-    }
-
-    #[test]
-    fn memory_text_uses_available() {
-        let m = MemInfo::parse(MEMINFO);
-        assert_eq!(memory_text(&m), "\u{f538} 24.4G/62.5G 39%");
     }
 
     #[test]

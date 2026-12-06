@@ -8,7 +8,7 @@ mod modules;
 mod runtime;
 mod signals;
 
-const BAR_HEIGHT: i32 = 30;
+const BAR_HEIGHT: i32 = 34;
 const INPUT_REGION_WIDTH: i32 = 10_000;
 
 fn create_window(
@@ -38,7 +38,7 @@ fn create_window(
 
     let content = gtk4::CenterBox::new();
     content.set_widget_name("main-container");
-    content.set_height_request(BAR_HEIGHT);
+    content.set_height_request(BAR_HEIGHT - 2);
 
     // GDK gets per-output geometry directly from the Wayland compositor.
     // Allow for rounding in logical dimensions when fractional scaling is used.
@@ -61,9 +61,9 @@ fn create_window(
         }
     });
 
-    let left = Box::new(Orientation::Horizontal, 0);
+    let left = Box::new(Orientation::Horizontal, 6);
     let center = Box::new(Orientation::Horizontal, 0);
-    let right = Box::new(Orientation::Horizontal, 0);
+    let right = Box::new(Orientation::Horizontal, 6);
 
     // No SizeGroup: forcing equal sides made the bar wider than a 16:9 monitor
     // once the right side (long track titles) outgrew the left. CenterBox keeps
@@ -82,7 +82,16 @@ fn create_window(
     right_spacer.set_hexpand(true);
     right.append(&right_spacer);
 
-    window.set_child(Some(&content));
+    // Brand rail on top (its gradient drifts via CSS), bar content below.
+    let rail = Box::new(Orientation::Horizontal, 0);
+    rail.add_css_class("rail");
+    rail.set_height_request(2);
+    let column = Box::new(Orientation::Vertical, 0);
+    column.set_widget_name("bar");
+    content.set_vexpand(true);
+    column.append(&rail);
+    column.append(&content);
+    window.set_child(Some(&column));
 
     // Limit input to the bar itself, even if the compositor allocates extra surface height.
     window.connect_realize(|w| {
@@ -98,28 +107,38 @@ fn create_window(
     use modules::scripts::{self, Script};
     use modules::system::{self, Sensor};
 
-    system::disk(&left, "/");
-    system::ram_bars(&left);
-    system::memory(&left);
-    system::cpu(&left);
-    system::temperature(&left, "CPU", Sensor::HwmonName("k10temp"));
-    system::temperature(&left, "GPU", Sensor::HwmonName("amdgpu"));
+    // Modules sit in rounded pills, grouped like the glow design.
+    let pill = |parent: &Box| {
+        let b = Box::new(Orientation::Horizontal, 0);
+        b.add_css_class("pill");
+        b.set_valign(gtk4::Align::Center);
+        parent.append(&b);
+        b
+    };
+    let sys_pill = pill(&left);
+    let left = &sys_pill;
+    system::disk(left, "/");
+    system::memory(left);
+    system::cpu(left);
+    system::temperature(left, "CPU", Sensor::HwmonName("k10temp"));
+    system::temperature(left, "GPU", Sensor::HwmonName("amdgpu"));
     system::temperature(
-        &left,
+        left,
         "SMSG",
         Sensor::DeviceDir("/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/nvme/nvme0"),
     );
     system::temperature(
-        &left,
+        left,
         "RCKT",
         Sensor::DeviceDir(
             "/sys/devices/pci0000:00/0000:00:01.2/0000:02:00.2/0000:03:04.0/0000:04:00.0/nvme/nvme1",
         ),
     );
     scripts::init(
-        &left,
+        left,
         Script {
-            format: "\u{f6e2} {}",
+            format: "<span foreground='#ff9f43'>\u{f6e2}</span> {}",
+            markup: true,
             on_click: Some("~/.config/waybar/scripts/on-click-pacman.sh"),
             signal: Some(8),
             ..Script::new("custom-paru", "paru -Qu | wc -l", 3600)
@@ -132,12 +151,14 @@ fn create_window(
         &[1, 2, 3, 4, 5],
     );
 
-    modules::media::init(&right, "spotifast");
-    modules::aqi::init(&right);
-    modules::weather::init(&right);
-    modules::ping::init(&right);
+    let media_pill = pill(&right);
+    modules::media::init(&media_pill, "spotifast");
+    let info_pill = pill(&right);
+    modules::aqi::init(&info_pill);
+    modules::weather::init(&info_pill);
+    modules::ping::init(&info_pill);
     scripts::init(
-        &right,
+        &info_pill,
         Script {
             on_click: Some("xdg-open https://claude.ai/settings/usage"),
             signal: Some(13),
@@ -148,13 +169,16 @@ fn create_window(
             )
         },
     );
-    modules::pulseaudio::init(&right);
-    modules::vpn::init(&right);
-    modules::network::init(&right);
-    modules::clock::init(&right);
+    let net_pill = pill(&right);
+    modules::pulseaudio::init(&net_pill);
+    modules::vpn::init(&net_pill);
+    modules::network::init(&net_pill);
+    let clock_pill = pill(&right);
+    modules::clock::init(&clock_pill);
 
     if let Some(backend) = tray_backend {
-        modules::tray::init(&right, backend);
+        let tray_pill = pill(&right);
+        modules::tray::init(&tray_pill, backend);
     }
 
     window.present();
