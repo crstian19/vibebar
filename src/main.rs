@@ -161,12 +161,6 @@ fn create_window(
 }
 
 fn main() {
-    // Software rendering costs the same CPU here (0.87 % vs 0.81 % of a core over
-    // 10 min) and keeps Mesa, LLVM and ~15 MiB of GPU memory out of the bar.
-    if std::env::var_os("GSK_RENDERER").is_none() {
-        // SAFETY: no other thread exists yet.
-        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
-    }
     // Set the mask before GTK or Tokio can spawn threads: all threads must
     // inherit it so SIGUSR2 is consumed by sigwait instead of terminating us.
     let mut restart_signal = nix::sys::signal::SigSet::empty();
