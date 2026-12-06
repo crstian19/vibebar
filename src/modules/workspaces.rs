@@ -20,7 +20,9 @@ struct WorkspaceButtonData {
     sort_key: i64,
 }
 
-pub fn init(container: &gtk4::Box) {
+/// `monitor` is the GDK connector of this bar (e.g. `DP-2`); on Hyprland only its
+/// workspaces are shown, plus the `persistent` ids even when they are empty.
+pub fn init(container: &gtk4::Box, monitor: Option<String>, persistent: &'static [i64]) {
     let workspaces_box = Box::new(Orientation::Horizontal, 0);
     workspaces_box.add_css_class("workspaces-box");
     container.append(&workspaces_box);
@@ -37,22 +39,9 @@ pub fn init(container: &gtk4::Box) {
 
     std::thread::spawn(move || match niri::connect_socket() {
         Ok(socket) => niri::run(socket, rx_ws, tx),
-        Err(_) if hyprland::is_available() => hyprland::run(rx_ws, tx),
+        Err(_) if hyprland::is_available() => hyprland::run(monitor, persistent, rx_ws, tx),
         Err(_) => sway::run(rx_ws, tx),
     });
-}
-
-fn get_workspace_icon(name: &str) -> String {
-    match name {
-        "1" => "".to_string(),
-        "2" => "".to_string(),
-        "3" => "".to_string(),
-        "4" => "".to_string(),
-        "5" => "".to_string(),
-        "6" => "".to_string(),
-        "7" => "".to_string(),
-        _ => "".to_string(),
-    }
 }
 
 fn update_workspaces(
@@ -68,7 +57,7 @@ fn update_workspaces(
 
     for ws in ws_data {
         let btn = Button::builder()
-            .label(get_workspace_icon(&ws.name))
+            .label(&ws.name)
             .build();
 
         btn.add_css_class("workspace-btn");

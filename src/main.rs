@@ -7,7 +7,7 @@ use std::sync::Arc;
 mod modules;
 mod runtime;
 
-const BAR_HEIGHT: i32 = 24;
+const BAR_HEIGHT: i32 = 30;
 const INPUT_REGION_WIDTH: i32 = 10_000;
 
 fn create_window(
@@ -17,13 +17,13 @@ fn create_window(
 ) {
     let window = ApplicationWindow::builder()
         .application(app)
-        .title("vibebar-p4")
+        .title("vibebar")
         .build();
 
     // Layer Shell configuration
     window.init_layer_shell();
     window.set_layer(Layer::Top);
-    window.set_namespace(Some("vibebar-p4"));
+    window.set_namespace(Some("vibebar"));
     window.set_monitor(Some(monitor));
 
     // Anchor to bottom, left, and right
@@ -94,34 +94,71 @@ fn create_window(
         }
     });
 
-    // Initialize modules - Left (User Layout)
-    modules::disk::init(&left, "/", " ");
-    modules::disk::init(&left, "/mnt/storage", " ");
-    modules::ram::init(&left);
-    modules::gpu::init(&left);
-    modules::cpu::init(&left);
+    // Same layout as the old Waybar config.
+    use modules::scripts::{self, Script};
+    use modules::system::{self, Sensor};
 
-    // Initialize modules - Center
-    modules::workspaces::init(&center);
-
-    modules::mpris::init(&right);
-    modules::scripts::init(
-        &right,
-        "checkupdates | wc -l",
-        3600,
-        "",
-        Some("footclient -e paru"),
+    system::disk(&left, "/");
+    system::ram_bars(&left);
+    system::memory(&left);
+    system::cpu(&left);
+    system::temperature(&left, "CPU", Sensor::HwmonName("k10temp"));
+    system::temperature(&left, "GPU", Sensor::HwmonName("amdgpu"));
+    system::temperature(
+        &left,
+        "SMSG",
+        Sensor::DeviceDir("/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/nvme/nvme0"),
+    );
+    system::temperature(
+        &left,
+        "RCKT",
+        Sensor::DeviceDir(
+            "/sys/devices/pci0000:00/0000:00:01.2/0000:02:00.2/0000:03:04.0/0000:04:00.0/nvme/nvme1",
+        ),
+    );
+    scripts::init(
+        &left,
+        Script {
+            format: "\u{f6e2} {}",
+            on_click: Some("~/.config/waybar/scripts/on-click-pacman.sh"),
+            ..Script::new("custom-paru", "paru -Qu | wc -l", 3600)
+        },
     );
 
-    modules::network::init(&right);
+    modules::workspaces::init(
+        &center,
+        monitor.connector().map(|c| c.to_string()),
+        &[1, 2, 3, 4, 5],
+    );
+
+    modules::media::init(&right, "spotifast");
     modules::aqi::init(&right);
-    modules::battery::init(&right);
-    modules::brightness::init(&right);
-    modules::power_profile::init(&right);
-
-    modules::mic::init(&right);
-    modules::volume::init(&right);
-
+    scripts::init(
+        &right,
+        Script::new("custom-weather", "~/.config/waybar/scripts/waybar-wttr.py", 3600),
+    );
+    modules::ping::init(&right);
+    scripts::init(
+        &right,
+        Script {
+            on_click: Some("xdg-open https://claude.ai/settings/usage"),
+            ..Script::new(
+                "custom-claudebar",
+                "claudebar --tooltip-format 'Sesion: {session_pct}% ({session_reset}) {session_pace_pct}\\nSemanal: {weekly_pct}% ({weekly_reset}) {weekly_pace_pct}\\nSonnet: {sonnet_pct}% ({sonnet_reset}) {sonnet_pace_pct}\\nExtra: {extra_spent}/{extra_limit} ({extra_pct}%)'",
+                300,
+            )
+        },
+    );
+    modules::pulseaudio::init(&right);
+    scripts::init(
+        &right,
+        Script {
+            markup: true,
+            on_click: Some("~/.config/waybar/scripts/vpn-status.py --toggle"),
+            ..Script::new("custom-vpn", "~/.config/waybar/scripts/vpn-status.py", 10)
+        },
+    );
+    modules::network::init(&right);
     modules::clock::init(&right);
 
     if let Some(backend) = tray_backend {
@@ -158,7 +195,7 @@ fn main() {
     });
 
     let app = Application::builder()
-        .application_id("com.github.hal.vibebar-p4")
+        .application_id("me.crstian.vibebar")
         .flags(ApplicationFlags::ALLOW_REPLACEMENT | ApplicationFlags::REPLACE)
         .build();
 
@@ -203,6 +240,7 @@ fn restart() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
     let args = std::env::args_os()
         .map(|arg| CString::new(arg.as_bytes()))
         .collect::<Result<Vec<_>, _>>()?;
-    nix::unistd::execv(&path, &args)?;
-    Ok(())
+    // execv only returns on failure.
+    let error = nix::unistd::execv(&path, &args).unwrap_err();
+    Err(error.into())
 }

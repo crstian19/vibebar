@@ -1,12 +1,6 @@
 use gtk4::prelude::*;
 use gtk4::{Button, Label};
 
-pub fn button(label: &str) -> Button {
-    let button = Button::builder().label(label).build();
-    button.add_css_class("btn");
-    button
-}
-
 pub fn empty_button() -> Button {
     let button = Button::new();
     button.add_css_class("btn");
@@ -25,16 +19,82 @@ pub fn label_button(label_text: &str) -> (Button, Label) {
     (button, label)
 }
 
-pub fn set_button_label(button: &Button, cache: &mut String, text: String) {
-    if text != *cache {
-        button.set_label(&text);
-        *cache = text;
-    }
-}
-
 pub fn set_label(label: &Label, cache: &mut String, text: String) {
     if text != *cache {
         label.set_label(&text);
         *cache = text;
     }
+}
+
+/// Button whose label is Pango markup, for modules that colour parts of their text.
+pub fn markup_button(markup: &str) -> (Button, Label) {
+    let (button, label) = label_button("");
+    label.set_use_markup(true);
+    label.set_markup(markup);
+    (button, label)
+}
+
+pub fn set_markup(label: &Label, cache: &mut String, markup: String) {
+    if markup != *cache {
+        label.set_markup(&markup);
+        *cache = markup;
+    }
+}
+
+/// Runs a shell command without blocking the UI and reaps it so no zombie is left.
+pub fn spawn_sh(command: &str) {
+    match std::process::Command::new("sh").arg("-c").arg(command).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(error) => eprintln!("[ui] could not launch {command}: {error}"),
+    }
+}
+
+/// Wires middle and right clicks; the left click stays on `connect_clicked`.
+pub fn on_extra_clicks(
+    widget: &impl IsA<gtk4::Widget>,
+    middle: Option<std::boxed::Box<dyn Fn()>>,
+    right: Option<std::boxed::Box<dyn Fn()>>,
+) {
+    if middle.is_none() && right.is_none() {
+        return;
+    }
+    let gesture = gtk4::GestureClick::new();
+    gesture.set_button(0);
+    gesture.connect_released(move |g, _, _, _| match g.current_button() {
+        2 => {
+            if let Some(f) = &middle {
+                f();
+            }
+        }
+        3 => {
+            if let Some(f) = &right {
+                f();
+            }
+        }
+        _ => {}
+    });
+    widget.add_controller(gesture);
+}
+
+/// Replaces the previous state class (warning, critical...) with a new one.
+pub fn swap_class(widget: &impl IsA<gtk4::Widget>, cache: &mut String, class: &str) {
+    if class == cache.as_str() {
+        return;
+    }
+    if !cache.is_empty() {
+        widget.remove_css_class(cache);
+    }
+    if !class.is_empty() {
+        widget.add_css_class(class);
+    }
+    *cache = class.to_string();
+}
+
+/// Escapes text for a markup label.
+pub fn escape(text: &str) -> String {
+    glib::markup_escape_text(text).to_string()
 }
