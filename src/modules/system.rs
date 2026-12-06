@@ -27,12 +27,13 @@ pub fn disk(container: &gtk4::Box, path: &'static str) {
             let frag = st.fragment_size() as f64;
             let total = st.blocks() as f64 * frag;
             let free = st.blocks_available() as f64 * frag;
+            // Waybar truncates the percentage (80.6 % shows as 80 %).
             let used_pct = if total > 0.0 {
-                100.0 * (st.blocks() - st.blocks_available()) as f64 / st.blocks() as f64
+                100.0 * (st.blocks() - st.blocks_free()) as f64 / st.blocks() as f64
             } else {
                 0.0
             };
-            let text = format!("\u{f1c0} {:.1}GiB {:.0}%", free / GIB, used_pct);
+            let text = format!("\u{f1c0} {:.1}GiB {}%", free / GIB, used_pct as u64);
             if text != cache {
                 btn.set_tooltip_text(Some(&format!(
                     "{:.1}GiB used out of {:.1}GiB on {} ({:.0}%)",
