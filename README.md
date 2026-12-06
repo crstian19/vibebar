@@ -9,12 +9,12 @@ my Waybar config: same layout, same modules, same crstian.me look.
 ```text
 left:   disk  ram-gauge  memory  cpu  temps (CPU, GPU, NVMe)  paru
 center: hyprland workspaces (per monitor, only those with windows, scroll, urgent)
-right:  spotifast  aqi  weather  ping  claude  nan  audio  vpn  network  clock  tray
+right:  spotifast  aqi  weather  ping  claude  audio  vpn  network  clock  tray
 ```
 
 Everything that Waybar ran as a script every few seconds is native now
 (memory gauge, ping and public IP, weather, VPN egress, Claude usage read
-from the Claude Code status line cache, NaN credits from
+from the Claude Code status line cache, NaN credits (in the Claude hover card) from
 api.nan.builders with the key in `~/.omp/agent/models.yml`, as a share of the
 herdr usage-limits budget or `VIBEBAR_NAN_BUDGET` when set). Only `paru -Qu` still runs as a
 command. `pkill -RTMIN+N vibebar` refreshes the modules that had a Waybar

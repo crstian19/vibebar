@@ -1,13 +1,11 @@
-//! NaN (nan.builders) credits: how much of the month is spent.
+//! NaN (nan.builders) credits for the usage card: how much of the month is spent.
 //!
 //! Asks `api.nan.builders/v1/usage` every 5 minutes with the key oh-my-pi
 //! already holds (`~/.omp/agent/models.yml`, the provider whose baseUrl is
 //! api.nan.builders). The share is of the personal budget set in herdr's
 //! usage-limits mod when there is one, else of the plan's allowance. The key
 //! is never logged.
-use crate::modules::{glow, ui};
 use crate::runtime;
-use gtk4::prelude::*;
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -95,20 +93,6 @@ pub fn amount(v: f64) -> String {
     }
 }
 
-pub fn view(c: &Credits, budget: Option<f64>) -> String {
-    let pct = share(c, budget);
-    let color = if c.frozen {
-        "#ff4fa3".to_string()
-    } else {
-        glow::hex(glow::heat(pct / 100.0))
-    };
-    format!(
-        "<span foreground='{color}'><b>NaN</b></span> {}%  <span foreground='#8b8ba3'>{}</span>",
-        pct.round(),
-        amount(c.used)
-    )
-}
-
 fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
@@ -153,38 +137,19 @@ async fn fetch(client: &reqwest::Client, key: &str) -> Result<Credits, String> {
     parse_credits(&body).ok_or_else(|| "No credits in NaN's reply".to_string())
 }
 
-pub fn init(container: &gtk4::Box, card: std::rc::Rc<crate::modules::usage_card::UsageCard>) {
+/// No item on the bar: NaN only shows in the usage card (hover over Claude).
+pub fn init(card: std::rc::Rc<crate::modules::usage_card::UsageCard>) {
     let Some(key) = read_key() else {
         return;
     };
-    let label = gtk4::Label::new(None);
-    label.set_use_markup(true);
-    let meter = glow::Meter::new(28);
-    meter.area.set_margin_start(7);
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    row.append(&label);
-    row.append(&meter.area);
-    let btn = ui::empty_button();
-    btn.set_child(Some(&row));
-    btn.set_widget_name("nan");
-    btn.set_visible(false);
-    btn.connect_clicked(|_| ui::spawn_sh("xdg-open https://nan.builders"));
-    container.append(&btn);
-
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Result<Credits, String>>();
     glib::MainContext::default().spawn_local(async move {
-        let mut cache = String::new();
         let mut last: Option<Credits> = None;
         while let Some(res) = rx.recv().await {
             let budget = read_budget();
             match res {
                 Ok(c) => {
-                    btn.set_visible(true);
-                    let pct = share(&c, budget);
-                    meter.set_color(glow::heat(pct / 100.0));
-                    meter.set(0.0, pct);
                     card.set_nan(&c, budget, None);
-                    ui::set_markup(&label, &mut cache, view(&c, budget));
                     last = Some(c);
                 }
                 // Keep the last reading on screen and say why it is not fresh.
@@ -280,14 +245,6 @@ mod tests {
             None
         );
         assert_eq!(herdr_budget("nope"), None);
-    }
-
-    #[test]
-    fn view_shows_share_and_amount() {
-        let c = parse_credits(REPLY).unwrap();
-        let v = view(&c, Some(14000.0));
-        assert!(v.contains("</span> 23%"), "{v}");
-        assert!(v.contains("3.2k"), "{v}");
     }
 
     mod props {
