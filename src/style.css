@@ -345,3 +345,7 @@ popover.standard-popover.rising > contents {
     border-radius: 6px;
     padding: 1px 6px;
 }
+
+.rail.static {
+    animation: none;
+}

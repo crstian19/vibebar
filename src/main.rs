@@ -85,6 +85,10 @@ fn create_window(
     // Brand rail on top (its gradient drifts via CSS), bar content below.
     let rail = Box::new(Orientation::Horizontal, 0);
     rail.add_css_class("rail");
+    // VIBEBAR_RAIL=static keeps the gradient still (to measure what the drift costs).
+    if std::env::var("VIBEBAR_RAIL").as_deref() == Ok("static") {
+        rail.add_css_class("static");
+    }
     rail.set_height_request(2);
     let column = Box::new(Orientation::Vertical, 0);
     column.set_widget_name("bar");
