@@ -1,4 +1,38 @@
-# vibebar-p4
+# vibebar
+
+Personal Wayland status bar (Rust, GTK4, layer-shell) for Hyprland. Fork of
+[p4block/vibebar-p4](https://github.com/p4block/vibebar-p4), reworked to replace
+my Waybar config: same layout, same modules, same crstian.me look.
+
+## Layout
+
+```text
+left:   disk  ram-gauge  memory  cpu  temps (CPU, GPU, NVMe)  paru
+center: hyprland workspaces (per monitor, persistent 1-5, scroll, urgent)
+right:  spotifast  aqi  weather  ping  claudebar  audio  vpn  network  clock  tray
+```
+
+Everything that Waybar ran as a script every few seconds is native now
+(memory gauge, ping and public IP, weather, VPN egress). Only `paru -Qu`
+and `claudebar` still run as commands. `pkill -RTMIN+N vibebar` refreshes the
+modules that had a Waybar `signal` (8 paru, 9 vpn, 13 claudebar).
+
+The bar renders with `GSK_RENDERER=cairo` unless the variable is set: same CPU
+as the GPU renderer, no Mesa/LLVM in memory and no VRAM.
+
+## Running
+
+```bash
+cargo run --release
+```
+
+`SIGUSR2` restarts the bar in place.
+
+---
+
+Upstream README follows.
+
+## vibebar-p4 (upstream)
 
 ⚠️ **Purely vibe-coded. Personal status bar for my own machine. Not intended for anyone else.** ⚠️
 
