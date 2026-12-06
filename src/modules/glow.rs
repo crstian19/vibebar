@@ -274,6 +274,60 @@ impl Spark {
     }
 }
 
+/// Steps per second of the rail drift. The display runs at 165 Hz; a CSS
+/// animation would redraw the bar on every refresh, while the slow drift looks
+/// the same at 20 steps.
+pub const RAIL_FPS: u64 = 20;
+const RAIL_PERIOD_S: f64 = 16.0;
+
+/// Offset (0..1) of the rail pattern after `step` steps.
+pub fn rail_phase(step: u64) -> f64 {
+    (step as f64 / (RAIL_FPS as f64 * RAIL_PERIOD_S)).fract()
+}
+
+/// 2 px rail with the blog's cyan → purple → pink gradient, repeating, that
+/// drifts sideways `RAIL_FPS` times per second when `animate` is set.
+pub fn rail(animate: bool) -> DrawingArea {
+    let area = DrawingArea::builder()
+        .content_height(2)
+        .hexpand(true)
+        .build();
+    area.add_css_class("rail");
+    let step = Rc::new(Cell::new(0u64));
+    let s = step.clone();
+    area.set_draw_func(move |_, cr, w, h| {
+        let w = w as f64;
+        let offset = -rail_phase(s.get()) * w;
+        let stops = [BRAND2, BRAND, BRAND3, BRAND2];
+        // Two copies of one period side by side, shifted by the phase.
+        for copy in 0..2 {
+            let x0 = offset + copy as f64 * w;
+            let g = cairo::LinearGradient::new(x0, 0.0, x0 + w, 0.0);
+            for (i, c) in stops.iter().enumerate() {
+                g.add_color_stop_rgba(i as f64 / 3.0, c.0, c.1, c.2, 0.85);
+            }
+            let _ = cr.set_source(&g);
+            cr.rectangle(x0, 0.0, w, h as f64);
+            let _ = cr.fill();
+        }
+    });
+    if animate {
+        let weak = area.downgrade();
+        glib::timeout_add_local(
+            std::time::Duration::from_millis(1000 / RAIL_FPS),
+            move || {
+                let Some(area) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                step.set(step.get().wrapping_add(1));
+                area.queue_draw();
+                glib::ControlFlow::Continue
+            },
+        );
+    }
+    area
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +355,14 @@ mod tests {
         assert_eq!(hex(heat(0.5)), hex(WARM));
         assert_eq!(hex(heat(1.0)), hex(BRAND3));
         assert_eq!(hex(heat(7.0)), hex(BRAND3), "clamped");
+    }
+
+    #[test]
+    fn rail_phase_wraps_once_per_period() {
+        assert_eq!(rail_phase(0), 0.0);
+        let period = RAIL_FPS * RAIL_PERIOD_S as u64;
+        assert!((rail_phase(period / 2) - 0.5).abs() < 1e-9);
+        assert_eq!(rail_phase(period), 0.0);
     }
 
     #[test]
