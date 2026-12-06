@@ -152,11 +152,7 @@ fn create_window(
         },
     );
 
-    modules::workspaces::init(
-        &center,
-        monitor.connector().map(|c| c.to_string()),
-        &[1, 2, 3, 4, 5],
-    );
+    modules::workspaces::init(&center, monitor.connector().map(|c| c.to_string()), &[]);
 
     let media_pill = pill(&right);
     modules::media::init(&media_pill, "spotifast");
