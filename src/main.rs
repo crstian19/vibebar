@@ -160,8 +160,12 @@ fn create_window(
     modules::aqi::init(&info_pill);
     modules::weather::init(&info_pill);
     modules::ping::init(&info_pill);
-    modules::claude::init(&info_pill);
-    modules::nan::init(&info_pill);
+    // Claude and NaN share one box, and one hover card with every limit.
+    let usage = Box::new(Orientation::Horizontal, 0);
+    info_pill.append(&usage);
+    let usage_card = modules::usage_card::UsageCard::new(&usage);
+    modules::claude::init(&usage, usage_card.clone());
+    modules::nan::init(&usage, usage_card);
     let net_pill = pill(&right);
     modules::pulseaudio::init(&net_pill);
     modules::vpn::init(&net_pill);

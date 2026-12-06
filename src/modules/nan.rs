@@ -7,7 +7,6 @@
 //! is never logged.
 use crate::modules::{glow, ui};
 use crate::runtime;
-use chrono::{DateTime, Local};
 use gtk4::prelude::*;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -21,6 +20,8 @@ const RETRY: Duration = Duration::from_secs(60);
 pub struct Credits {
     pub used: f64,
     pub allowance: f64,
+    #[serde(default)]
+    pub period_start: Option<String>,
     #[serde(default)]
     pub period_end: Option<String>,
     #[serde(default)]
@@ -86,7 +87,7 @@ pub fn share(c: &Credits, budget: Option<f64>) -> f64 {
     (c.used / of * 100.0).clamp(0.0, 100.0)
 }
 
-fn amount(v: f64) -> String {
+pub fn amount(v: f64) -> String {
     if v >= 1000.0 {
         format!("{:.1}k", v / 1000.0)
     } else {
@@ -106,27 +107,6 @@ pub fn view(c: &Credits, budget: Option<f64>) -> String {
         pct.round(),
         amount(c.used)
     )
-}
-
-pub fn tooltip(c: &Credits, budget: Option<f64>) -> String {
-    let mut out = format!("NaN: {} of {} credits", amount(c.used), amount(c.allowance));
-    if let Some(b) = budget {
-        out += &format!("\nBudget {}: {}%", amount(b), share(c, Some(b)).round());
-    }
-    if let Some(end) = c
-        .period_end
-        .as_deref()
-        .and_then(|e| DateTime::parse_from_rfc3339(e).ok())
-    {
-        out += &format!(
-            "\nRenews {}",
-            end.with_timezone(&Local).format("%a %d %b %H:%M")
-        );
-    }
-    if c.frozen {
-        out += "\nCredits are frozen";
-    }
-    out
 }
 
 fn home() -> Option<PathBuf> {
@@ -173,7 +153,7 @@ async fn fetch(client: &reqwest::Client, key: &str) -> Result<Credits, String> {
     parse_credits(&body).ok_or_else(|| "No credits in NaN's reply".to_string())
 }
 
-pub fn init(container: &gtk4::Box) {
+pub fn init(container: &gtk4::Box, card: std::rc::Rc<crate::modules::usage_card::UsageCard>) {
     let Some(key) = read_key() else {
         return;
     };
@@ -203,14 +183,14 @@ pub fn init(container: &gtk4::Box) {
                     let pct = share(&c, budget);
                     meter.set_color(glow::heat(pct / 100.0));
                     meter.set(0.0, pct);
-                    btn.set_tooltip_text(Some(&tooltip(&c, budget)));
+                    card.set_nan(&c, budget, None);
                     ui::set_markup(&label, &mut cache, view(&c, budget));
                     last = Some(c);
                 }
                 // Keep the last reading on screen and say why it is not fresh.
                 Err(why) => {
                     if let Some(c) = &last {
-                        btn.set_tooltip_text(Some(&format!("{}\n{why}", tooltip(c, budget))));
+                        card.set_nan(c, budget, Some(&why));
                     }
                 }
             }
@@ -303,16 +283,11 @@ mod tests {
     }
 
     #[test]
-    fn view_and_tooltip() {
+    fn view_shows_share_and_amount() {
         let c = parse_credits(REPLY).unwrap();
         let v = view(&c, Some(14000.0));
         assert!(v.contains("</span> 23%"), "{v}");
         assert!(v.contains("3.2k"), "{v}");
-        let t = tooltip(&c, Some(14000.0));
-        assert!(
-            t.starts_with("NaN: 3.2k of 40.0k credits\nBudget 14.0k: 23%\nRenews "),
-            "{t}"
-        );
     }
 
     mod props {

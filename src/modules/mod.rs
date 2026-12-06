@@ -12,6 +12,7 @@ pub mod scripts;
 pub mod system;
 pub mod tray;
 pub mod ui;
+pub mod usage_card;
 pub mod vpn;
 pub mod weather;
 pub mod workspaces;

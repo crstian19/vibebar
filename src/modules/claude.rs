@@ -6,7 +6,7 @@
 //! file stops changing when Claude Code is closed, which is also when usage
 //! stops growing; a window whose reset time has passed reads as 0 %.
 use crate::modules::{glow, ui};
-use chrono::{DateTime, Local, Utc};
+use chrono::{DateTime, Utc};
 use gtk4::prelude::*;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -118,37 +118,6 @@ pub fn view(u: &Usage) -> String {
     )
 }
 
-fn reset_text(w: &Window, now: DateTime<Utc>) -> String {
-    let Some(t) = w.resets_at else {
-        return String::new();
-    };
-    let local = t.with_timezone(&Local);
-    let same_day = local.date_naive() == now.with_timezone(&Local).date_naive();
-    let when = if same_day {
-        local.format("%H:%M")
-    } else {
-        local.format("%a %H:%M")
-    };
-    format!(" · resets {when}")
-}
-
-pub fn tooltip(u: &Usage, now: DateTime<Utc>) -> String {
-    let line = |name: &str, w: &Option<Window>| match w {
-        Some(w) => format!("{name}: {}%{}", w.used.round(), reset_text(w, now)),
-        None => format!("{name}: –"),
-    };
-    let title = if u.plan.is_empty() {
-        "Claude".to_string()
-    } else {
-        format!("Claude {}", u.plan)
-    };
-    format!(
-        "{title}\n{}\n{}",
-        line("5 hours", &u.five_hour),
-        line("Week", &u.seven_day)
-    )
-}
-
 fn cache_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -157,7 +126,7 @@ fn cache_path() -> Option<PathBuf> {
     Some(base.join("claude-status").join("cache.json"))
 }
 
-pub fn init(container: &gtk4::Box) {
+pub fn init(container: &gtk4::Box, card: std::rc::Rc<crate::modules::usage_card::UsageCard>) {
     let meter = glow::Meter::new(28);
     let label = gtk4::Label::new(None);
     label.set_use_markup(true);
@@ -176,12 +145,12 @@ pub fn init(container: &gtk4::Box) {
         return;
     };
     let mut cache = String::new();
-    let mut tip = String::new();
     let mut update = move || {
         let now = Utc::now();
         let usage = std::fs::read_to_string(&path)
             .ok()
             .and_then(|s| parse(&s, now));
+        card.set_claude(usage.as_ref());
         let Some(u) = usage else {
             btn.set_visible(false);
             return;
@@ -190,11 +159,6 @@ pub fn init(container: &gtk4::Box) {
         let weekly = u.seven_day.as_ref().map(|w| w.used).unwrap_or(0.0);
         meter.set_color(glow::heat(worst(&u) / 100.0));
         meter.set(0.0, weekly.min(100.0));
-        let t = tooltip(&u, now);
-        if t != tip {
-            btn.set_tooltip_text(Some(&t));
-            tip = t;
-        }
         ui::set_markup(&label, &mut cache, view(&u));
     };
     update();
@@ -268,14 +232,11 @@ mod tests {
     }
 
     #[test]
-    fn view_and_tooltip() {
+    fn view_shows_both_windows() {
         let u = parse(CACHE, at("2026-12-06T22:00:00Z")).unwrap();
         let v = view(&u);
         assert!(v.contains("7d</span> 37%"), "{v}");
         assert!(v.contains("5h 6%"), "{v}");
-        let t = tooltip(&u, at("2026-12-06T22:00:00Z"));
-        assert!(t.starts_with("Claude Max 5x\n5 hours: 6% · resets "), "{t}");
-        assert!(t.contains("\nWeek: 37% · resets "), "{t}");
     }
 
     mod props {
