@@ -28,7 +28,7 @@ pub fn view(rtt: Option<u32>, ip: &str) -> String {
                 50..150 => '\u{f06a}',
                 _ => '\u{f056}',
             };
-            format!("{icon} {ms} ms - {ip}")
+            ui::truncate(&format!("{icon} {ms} ms - {ip}"), 40)
         }
     }
 }
@@ -102,5 +102,7 @@ mod tests {
         assert!(view(Some(50), "ip").starts_with('\u{f06a}'));
         assert!(view(Some(150), "ip").starts_with('\u{f056}'));
         assert_eq!(view(Some(12), "1.2.3.4"), "\u{f058} 12 ms - 1.2.3.4");
+        let v6 = view(Some(15), "2001:db8:3:20:2207:6c4f:b0aa:e029");
+        assert_eq!(v6.chars().count(), 40, "max-length 40 like Waybar");
     }
 }

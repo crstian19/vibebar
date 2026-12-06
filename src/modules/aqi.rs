@@ -31,13 +31,13 @@ struct LatLng {
     lng: f64,
 }
 
-fn get_icon(aqi: i32) -> &'static str {
+/// Same thresholds and glyphs as the old info-airqualityindex.sh.
+fn get_icon(aqi: i32) -> char {
     match aqi {
-        0..=99 => "",
-        100..=149 => "",
-        150..=199 => "",
-        200..=299 => "",
-        _ => "",
+        ..50 => '\u{f06c}',
+        50..100 => '\u{e063}',
+        100..150 => '\u{f714}',
+        _ => '\u{f7ba}',
     }
 }
 
@@ -71,7 +71,7 @@ async fn fetch_aqi(client: &reqwest::Client) -> String {
         && json.status == "ok"
         && let Some(data) = json.data
     {
-        return format!("{}  {}", get_icon(data.aqi), data.aqi);
+        return format!("{} {}", get_icon(data.aqi), data.aqi);
     }
 
     " Error".to_string()

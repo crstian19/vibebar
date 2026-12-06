@@ -21,16 +21,7 @@ pub fn track_text(artist: &str, title: &str, status: PlaybackStatus) -> String {
     } else {
         format!("\u{f28b} {info}")
     };
-    truncate(&info, MAX_CHARS)
-}
-
-pub fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max - 1).collect();
-    out.push('…');
-    out
+    ui::truncate(&info, MAX_CHARS)
 }
 
 pub fn init(container: &gtk4::Box, player: &'static str) {
@@ -106,9 +97,9 @@ mod tests {
     #[test]
     fn truncate_counts_chars_not_bytes() {
         let long = "ñ".repeat(60);
-        let out = truncate(&long, 50);
+        let out = ui::truncate(&long, 50);
         assert_eq!(out.chars().count(), 50);
         assert!(out.ends_with('…'));
-        assert_eq!(truncate("short", 50), "short");
+        assert_eq!(ui::truncate("short", 50), "short");
     }
 }
