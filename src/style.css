@@ -336,3 +336,12 @@ popover.standard-popover.rising > contents {
     color: @mutedfg;
     font-size: 10px;
 }
+
+.bar-tag {
+    font-size: 10px;
+    font-weight: bold;
+    color: #000000;
+    background-color: @brand2;
+    border-radius: 6px;
+    padding: 1px 6px;
+}
