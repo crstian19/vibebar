@@ -24,6 +24,15 @@ pub fn track_text(artist: &str, title: &str, status: PlaybackStatus) -> String {
     ui::truncate(&info, MAX_CHARS)
 }
 
+/// `spotifast` matches `spotifast` and instances like `spotifast.instance42`,
+/// the same names `playerctl -p spotifast` accepts.
+pub fn matches_player(bus_name: &str, player: &str) -> bool {
+    bus_name == player
+        || bus_name
+            .strip_prefix(player)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
 pub fn init(container: &gtk4::Box, player: &'static str) {
     let (btn, label) = ui::markup_button("");
     btn.set_widget_name("custom-media");
@@ -33,8 +42,12 @@ pub fn init(container: &gtk4::Box, player: &'static str) {
     btn.connect_clicked(move |_| ui::spawn_sh(&format!("playerctl -p {player} previous")));
     ui::on_extra_clicks(
         &btn,
-        Some(Box::new(move || ui::spawn_sh(&format!("playerctl -p {player} play-pause")))),
-        Some(Box::new(move || ui::spawn_sh(&format!("playerctl -p {player} next")))),
+        Some(Box::new(move || {
+            ui::spawn_sh(&format!("playerctl -p {player} play-pause"))
+        })),
+        Some(Box::new(move || {
+            ui::spawn_sh(&format!("playerctl -p {player} next"))
+        })),
     );
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -45,7 +58,10 @@ pub fn init(container: &gtk4::Box, player: &'static str) {
             ui::set_markup(
                 &label,
                 &mut cache,
-                format!("<span color=\"#1DB954\">\u{f1bc}</span> {}", ui::escape(&text)),
+                format!(
+                    "<span color=\"#1DB954\">\u{f1bc}</span> {}",
+                    ui::escape(&text)
+                ),
             );
         }
     });
@@ -59,7 +75,10 @@ pub fn init(container: &gtk4::Box, player: &'static str) {
             let text = finder
                 .find_all()
                 .ok()
-                .and_then(|ps| ps.into_iter().find(|p| p.bus_name_trimmed() == player))
+                .and_then(|ps| {
+                    ps.into_iter()
+                        .find(|p| matches_player(p.bus_name_trimmed(), player))
+                })
                 .and_then(|p| {
                     let md = p.get_metadata().ok()?;
                     let artist = md.artists().map(|a| a.join(", ")).unwrap_or_default();
@@ -69,7 +88,9 @@ pub fn init(container: &gtk4::Box, player: &'static str) {
                 })
                 .unwrap_or_default();
             if text != last {
-                let _ = tx.send(text.clone());
+                if tx.send(text.clone()).is_err() {
+                    break;
+                }
                 last = text;
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -86,12 +107,25 @@ mod tests {
         let cases = [
             ("Artist", "Song", PlaybackStatus::Playing, "Artist - Song"),
             ("", "Song", PlaybackStatus::Playing, "Song"),
-            ("Artist", "Song", PlaybackStatus::Paused, "\u{f28b} Artist - Song"),
+            (
+                "Artist",
+                "Song",
+                PlaybackStatus::Paused,
+                "\u{f28b} Artist - Song",
+            ),
             ("", "", PlaybackStatus::Paused, ""),
         ];
         for (a, t, s, want) in cases {
             assert_eq!(track_text(a, t, s), want);
         }
+    }
+
+    #[test]
+    fn matches_player_cases() {
+        assert!(matches_player("spotifast", "spotifast"));
+        assert!(matches_player("spotifast.instance42", "spotifast"));
+        assert!(!matches_player("spotifastx", "spotifast"));
+        assert!(!matches_player("spotify", "spotifast"));
     }
 
     #[test]

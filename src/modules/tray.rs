@@ -527,7 +527,9 @@ fn update_icon(btn: &Button, info: &TrayItemInfo) {
     }
 
     let has_pixmap = info.icon_pixmap.as_ref().is_some_and(|p| !p.is_empty());
-    if let Some(name) = icon_name_to_use(info.icon_name.as_deref(), has_pixmap, |n| theme.has_icon(n)) {
+    if let Some(name) =
+        icon_name_to_use(info.icon_name.as_deref(), has_pixmap, |n| theme.has_icon(n))
+    {
         let img = Image::builder().icon_name(name).pixel_size(22).build();
         btn.set_child(Some(&img));
     } else if let Some(pixmaps) = &info.icon_pixmap {
@@ -648,15 +650,37 @@ mod icon_tests {
     #[test]
     fn icon_name_to_use_cases() {
         let cases = [
-            ("empty name with pixmap uses pixmap", Some(""), true, false, None),
+            (
+                "empty name with pixmap uses pixmap",
+                Some(""),
+                true,
+                false,
+                None,
+            ),
             ("empty name without pixmap", Some(""), false, false, None),
             ("no name", None, true, true, None),
             ("themed name wins", Some("steam"), true, true, Some("steam")),
-            ("unthemed name with pixmap uses pixmap", Some("spotifast"), true, false, None),
-            ("unthemed name without pixmap is still tried", Some("x"), false, false, Some("x")),
+            (
+                "unthemed name with pixmap uses pixmap",
+                Some("spotifast"),
+                true,
+                false,
+                None,
+            ),
+            (
+                "unthemed name without pixmap is still tried",
+                Some("x"),
+                false,
+                false,
+                Some("x"),
+            ),
         ];
         for (label, name, has_pixmap, in_theme, want) in cases {
-            assert_eq!(icon_name_to_use(name, has_pixmap, |_| in_theme), want, "{label}");
+            assert_eq!(
+                icon_name_to_use(name, has_pixmap, |_| in_theme),
+                want,
+                "{label}"
+            );
         }
     }
 }

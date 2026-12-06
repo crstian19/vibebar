@@ -45,7 +45,11 @@ pub fn parse_warp(out: &str) -> Option<bool> {
         return None;
     }
     let lower = out.to_lowercase();
-    Some(lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == "connected"))
+    Some(
+        lower
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == "connected"),
+    )
 }
 
 pub fn parse_netbird_status(raw: &str) -> NetBird {
@@ -60,7 +64,11 @@ pub fn parse_netbird_status(raw: &str) -> NetBird {
                 .and_then(|c| c.as_bool())
                 .unwrap_or(false),
     );
-    nb.fqdn = d.get("fqdn").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    nb.fqdn = d
+        .get("fqdn")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     nb.ip = d
         .get("netbirdIp")
         .and_then(|v| v.as_str())
@@ -149,25 +157,51 @@ pub fn view(nb: &NetBird, warp: Option<bool>) -> (String, String, String) {
         "<b>Network egress</b>".to_string(),
         format!(
             "<span size='smaller' alpha='70%'>Leaving through {}</span>",
-            if elsewhere { "a tunnel" } else { "your own ISP" }
+            if elsewhere {
+                "a tunnel"
+            } else {
+                "your own ISP"
+            }
         ),
         String::new(),
-        row("NetBird mesh", nb.up, &status(nb.up, "Status unavailable"), &format!("Private WireGuard mesh · {peers}")),
+        row(
+            "NetBird mesh",
+            nb.up,
+            &status(nb.up, "Status unavailable"),
+            &format!("Private WireGuard mesh · {peers}"),
+        ),
         row(
             "Exit node",
             nb.up.map(|_| nb.exit_node.is_some()),
             nb.exit_node.as_deref().unwrap_or("Not selected"),
             "Routes all traffic out through the remote peer",
         ),
-        row("Cloudflare WARP", warp, &status(warp, "Not installed"), "Bypasses ISP blocks, but many services reject its IPs"),
+        row(
+            "Cloudflare WARP",
+            warp,
+            &status(warp, "Not installed"),
+            "Bypasses ISP blocks, but many services reject its IPs",
+        ),
         String::new(),
     ];
     if !nb.fqdn.is_empty() {
-        let ip = if nb.ip.is_empty() { String::new() } else { format!(" · {}", ui::escape(&nb.ip)) };
-        lines.push(format!("<span size='smaller' alpha='60%'>{}{}</span>", ui::escape(&nb.fqdn), ip));
+        let ip = if nb.ip.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", ui::escape(&nb.ip))
+        };
+        lines.push(format!(
+            "<span size='smaller' alpha='60%'>{}{}</span>",
+            ui::escape(&nb.fqdn),
+            ip
+        ));
     }
     lines.push("<span size='smaller' alpha='60%'>Click to toggle the exit node</span>".into());
-    let class = if classes.is_empty() { "off".to_string() } else { classes.join("-") };
+    let class = if classes.is_empty() {
+        "off".to_string()
+    } else {
+        classes.join("-")
+    };
     (icons.join(" "), lines.join("\n"), class)
 }
 
@@ -207,7 +241,10 @@ pub fn init(container: &gtk4::Box) {
     runtime::handle().spawn(async move {
         let mut last = None;
         loop {
-            let (warp_out, nb) = tokio::join!(run("warp-cli", &["--accept-tos", "status"]), netbird_state());
+            let (warp_out, nb) = tokio::join!(
+                run("warp-cli", &["--accept-tos", "status"]),
+                netbird_state()
+            );
             let v = view(&nb, parse_warp(&warp_out));
             if last.as_ref() != Some(&v) {
                 if tx.send(v.clone()).is_err() {
@@ -229,7 +266,10 @@ mod tests {
 
     #[test]
     fn parse_warp_whole_word() {
-        assert_eq!(parse_warp("Status update: Connected\nNetwork: healthy"), Some(true));
+        assert_eq!(
+            parse_warp("Status update: Connected\nNetwork: healthy"),
+            Some(true)
+        );
         assert_eq!(parse_warp("Status update: Disconnected"), Some(false));
         assert_eq!(parse_warp(""), None);
     }
@@ -241,24 +281,42 @@ mod tests {
         assert_eq!(nb.up, Some(true));
         assert_eq!(nb.ip, "100.92.1.2");
         assert_eq!(nb.peers, Some((3, 5)));
-        let down = parse_netbird_status(r#"{"daemonStatus":"Connected","management":{"connected":false}}"#);
+        let down = parse_netbird_status(
+            r#"{"daemonStatus":"Connected","management":{"connected":false}}"#,
+        );
         assert_eq!(down.up, Some(false), "management down means not up");
-        assert_eq!(parse_netbird_status("").up, None, "no answer is unknown, not down");
+        assert_eq!(
+            parse_netbird_status("").up,
+            None,
+            "no answer is unknown, not down"
+        );
     }
 
     #[test]
     fn parse_selected_route_cases() {
         let listing = "Available Networks:\n\n  - ID: Home LAN\n    Status: Not Selected\n\n  - ID: Fosc Cloud Exit Node\n    Status: Selected\n";
-        assert_eq!(parse_selected_route(listing), Some("Fosc Cloud Exit Node".into()));
-        assert_eq!(parse_selected_route("  - ID: A\n    Status: Not Selected\n"), None);
+        assert_eq!(
+            parse_selected_route(listing),
+            Some("Fosc Cloud Exit Node".into())
+        );
+        assert_eq!(
+            parse_selected_route("  - ID: A\n    Status: Not Selected\n"),
+            None
+        );
         assert_eq!(parse_selected_route(""), None);
     }
 
     #[test]
     fn view_classes() {
-        let up = NetBird { up: Some(true), ..Default::default() };
+        let up = NetBird {
+            up: Some(true),
+            ..Default::default()
+        };
         assert_eq!(view(&up, Some(false)).2, "netbird");
-        let exit = NetBird { exit_node: Some("X".into()), ..up.clone() };
+        let exit = NetBird {
+            exit_node: Some("X".into()),
+            ..up.clone()
+        };
         assert_eq!(view(&exit, Some(true)).2, "exit-warp");
         assert_eq!(view(&exit, None).0, ICON_GLOBE);
         assert_eq!(view(&NetBird::default(), None).2, "off");

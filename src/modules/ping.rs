@@ -11,6 +11,14 @@ use tokio::process::Command;
 const HOST: &str = "1.0.0.1";
 const PING_EVERY: Duration = Duration::from_secs(5);
 const IP_EVERY: Duration = Duration::from_secs(300);
+/// After a failed lookup (network not up yet, rate limit) try again sooner.
+const IP_RETRY: Duration = Duration::from_secs(30);
+
+/// The body of ifconfig.me/ip, only if it really is an address.
+pub fn parse_ip(body: &str) -> Option<String> {
+    let ip = body.trim();
+    ip.parse::<std::net::IpAddr>().ok().map(|_| ip.to_string())
+}
 
 /// Pulls the integer part of `time=12.3 ms` out of ping's output.
 pub fn parse_rtt(out: &str) -> Option<u32> {
@@ -52,15 +60,24 @@ pub fn init(container: &gtk4::Box) {
             .build()
             .unwrap_or_default();
         let mut ip = String::new();
-        let mut ip_at: Option<Instant> = None;
+        let mut next_ip_at = Instant::now();
         loop {
-            if ip_at.is_none_or(|t| t.elapsed() >= IP_EVERY) {
-                if let Ok(resp) = client.get("https://ifconfig.me/ip").send().await
-                    && let Ok(body) = resp.text().await
-                {
-                    ip = body.trim().to_string();
-                }
-                ip_at = Some(Instant::now());
+            if Instant::now() >= next_ip_at {
+                let fetched = match client.get("https://ifconfig.me/ip").send().await {
+                    Ok(resp) => match resp.error_for_status() {
+                        Ok(resp) => resp.text().await.ok().as_deref().and_then(parse_ip),
+                        Err(_) => None,
+                    },
+                    Err(_) => None,
+                };
+                next_ip_at = Instant::now()
+                    + match fetched {
+                        Some(new_ip) => {
+                            ip = new_ip;
+                            IP_EVERY
+                        }
+                        None => IP_RETRY,
+                    };
             }
             let rtt = Command::new("ping")
                 .args(["-n", "-c", "1", "-W", "1", HOST])
@@ -84,8 +101,14 @@ mod tests {
     #[test]
     fn parse_rtt_cases() {
         let cases = [
-            ("64 bytes from 1.0.0.1: icmp_seq=1 ttl=58 time=12.3 ms", Some(12)),
-            ("64 bytes from 1.0.0.1: icmp_seq=1 ttl=58 time=7 ms", Some(7)),
+            (
+                "64 bytes from 1.0.0.1: icmp_seq=1 ttl=58 time=12.3 ms",
+                Some(12),
+            ),
+            (
+                "64 bytes from 1.0.0.1: icmp_seq=1 ttl=58 time=7 ms",
+                Some(7),
+            ),
             ("1 packets transmitted, 0 received", None),
             ("time= ms", None),
             ("", None),
@@ -93,6 +116,17 @@ mod tests {
         for (input, want) in cases {
             assert_eq!(parse_rtt(input), want, "{input:?}");
         }
+    }
+
+    #[test]
+    fn parse_ip_rejects_html() {
+        assert_eq!(parse_ip("192.0.2.89\n"), Some("192.0.2.89".into()));
+        assert_eq!(
+            parse_ip("2001:db8:3:20::1"),
+            Some("2001:db8:3:20::1".into())
+        );
+        assert_eq!(parse_ip("<html><head>429</head></html>"), None);
+        assert_eq!(parse_ip(""), None);
     }
 
     #[test]

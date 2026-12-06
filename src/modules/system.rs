@@ -69,7 +69,9 @@ impl MemInfo {
             let (Some(key), Some(val)) = (it.next(), it.next()) else {
                 continue;
             };
-            let Ok(kib) = val.parse::<u64>() else { continue };
+            let Ok(kib) = val.parse::<u64>() else {
+                continue;
+            };
             let bytes = kib * 1024;
             match key {
                 "MemTotal:" => m.total = bytes,
@@ -119,11 +121,23 @@ struct State {
 
 fn state_for(percent: f64) -> State {
     if percent >= 90.0 {
-        State { class: "critical", background: (0x44, 0x11, 0x11), foreground: (0xff, 0x00, 0x00) }
+        State {
+            class: "critical",
+            background: (0x44, 0x11, 0x11),
+            foreground: (0xff, 0x00, 0x00),
+        }
     } else if percent >= 70.0 {
-        State { class: "warning", background: (0x44, 0x2b, 0x11), foreground: (0xff, 0xa5, 0x00) }
+        State {
+            class: "warning",
+            background: (0x44, 0x2b, 0x11),
+            foreground: (0xff, 0xa5, 0x00),
+        }
     } else {
-        State { class: "", background: (0x31, 0x36, 0x3b), foreground: (0xff, 0xff, 0xff) }
+        State {
+            class: "",
+            background: (0x31, 0x36, 0x3b),
+            foreground: (0xff, 0xff, 0xff),
+        }
     }
 }
 
@@ -153,7 +167,13 @@ pub fn ram_bars_view(m: &MemInfo) -> (String, &'static str, String) {
     let mib = |b: u64| b / (1024 * 1024);
     let tooltip = format!(
         "    Total: {} MiB\nAvailable: {} MiB\n     Free: {} MiB\n     Used: {} MiB\n   Shared: {} MiB\n  Buffers: {} MiB\n    Cache: {} MiB",
-        mib(m.total), mib(m.available), mib(m.free), mib(used), mib(m.shared), mib(m.buffers), mib(m.cached)
+        mib(m.total),
+        mib(m.available),
+        mib(m.free),
+        mib(used),
+        mib(m.shared),
+        mib(m.buffers),
+        mib(m.cached)
     );
     (markup, st.class, tooltip)
 }
@@ -161,8 +181,17 @@ pub fn ram_bars_view(m: &MemInfo) -> (String, &'static str, String) {
 /// Waybar's memory module: used = total - available.
 pub fn memory_text(m: &MemInfo) -> String {
     let used = m.total.saturating_sub(m.available);
-    let pct = if m.total > 0 { used as f64 * 100.0 / m.total as f64 } else { 0.0 };
-    format!("\u{f538} {:.1}G/{:.1}G {:.0}%", used as f64 / GIB, m.total as f64 / GIB, pct)
+    let pct = if m.total > 0 {
+        used as f64 * 100.0 / m.total as f64
+    } else {
+        0.0
+    };
+    format!(
+        "\u{f538} {:.1}G/{:.1}G {:.0}%",
+        used as f64 / GIB,
+        m.total as f64 / GIB,
+        pct
+    )
 }
 
 pub fn ram_bars(container: &gtk4::Box) {
@@ -212,7 +241,11 @@ pub fn core_jiffies(stat: &str) -> Vec<(u64, u64)> {
 }
 
 fn line_jiffies(line: &str) -> Option<(u64, u64)> {
-    let v: Vec<u64> = line.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+    let v: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|x| x.parse().ok())
+        .collect();
     if v.len() < 4 {
         return None;
     }
@@ -250,11 +283,19 @@ pub fn cpu(container: &gtk4::Box) {
     let mut last_cores: Vec<(u64, u64)> = Vec::new();
     let mut cache = String::new();
     every(1, move || {
-        let Ok(stat) = std::fs::read_to_string("/proc/stat") else { return };
-        let Some((busy, total)) = cpu_jiffies(&stat) else { return };
+        let Ok(stat) = std::fs::read_to_string("/proc/stat") else {
+            return;
+        };
+        let Some((busy, total)) = cpu_jiffies(&stat) else {
+            return;
+        };
         let pct = |(b, t): (u64, u64), (lb, lt): (u64, u64)| {
             let dt = t.saturating_sub(lt);
-            if dt > 0 { b.saturating_sub(lb) as f64 * 100.0 / dt as f64 } else { 0.0 }
+            if dt > 0 {
+                b.saturating_sub(lb) as f64 * 100.0 / dt as f64
+            } else {
+                0.0
+            }
         };
         let usage = pct((busy, total), last);
         last = (busy, total);
@@ -291,13 +332,19 @@ pub enum Sensor {
 
 fn find_hwmon(sensor: &Sensor) -> Option<PathBuf> {
     match sensor {
-        Sensor::HwmonName(name) => std::fs::read_dir("/sys/class/hwmon").ok()?.flatten().find_map(|e| {
-            let p = e.path();
-            (std::fs::read_to_string(p.join("name")).ok()?.trim() == *name).then(|| p.join("temp1_input"))
-        }),
+        Sensor::HwmonName(name) => std::fs::read_dir("/sys/class/hwmon")
+            .ok()?
+            .flatten()
+            .find_map(|e| {
+                let p = e.path();
+                (std::fs::read_to_string(p.join("name")).ok()?.trim() == *name)
+                    .then(|| p.join("temp1_input"))
+            }),
         Sensor::DeviceDir(dir) => std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
             let n = e.file_name();
-            n.to_string_lossy().starts_with("hwmon").then(|| e.path().join("temp1_input"))
+            n.to_string_lossy()
+                .starts_with("hwmon")
+                .then(|| e.path().join("temp1_input"))
         }),
     }
 }
@@ -346,12 +393,24 @@ mod tests {
     fn meminfo_matches_free() {
         let m = MemInfo::parse(MEMINFO);
         assert_eq!(m.cached, 21_000_000 * 1024, "cache includes SReclaimable");
-        assert_eq!(m.used(), (65_536_000 - 10_000_000 - 500_000 - 21_000_000) * 1024);
+        assert_eq!(
+            m.used(),
+            (65_536_000 - 10_000_000 - 500_000 - 21_000_000) * 1024
+        );
     }
 
     #[test]
     fn bar_char_edges() {
-        let cases = [(0.0, ' '), (-5.0, ' '), (11.0, ' '), (11.2, '▁'), (50.0, '▄'), (99.9, '█'), (100.0, '█'), (250.0, '█')];
+        let cases = [
+            (0.0, ' '),
+            (-5.0, ' '),
+            (11.0, ' '),
+            (11.2, '▁'),
+            (50.0, '▄'),
+            (99.9, '█'),
+            (100.0, '█'),
+            (250.0, '█'),
+        ];
         for (p, want) in cases {
             assert_eq!(bar_char(p), want, "percent {p}");
         }
@@ -384,7 +443,13 @@ mod tests {
 
     #[test]
     fn temp_text_threshold() {
-        assert_eq!(temp_text("CPU", 45.4, 80.0), ("CPU \u{f2c9} 45°C".into(), ""));
-        assert_eq!(temp_text("GPU", 79.6, 80.0), ("GPU \u{f06d} 80°C".into(), "critical"));
+        assert_eq!(
+            temp_text("CPU", 45.4, 80.0),
+            ("CPU \u{f2c9} 45°C".into(), "")
+        );
+        assert_eq!(
+            temp_text("GPU", 79.6, 80.0),
+            ("GPU \u{f06d} 80°C".into(), "critical")
+        );
     }
 }

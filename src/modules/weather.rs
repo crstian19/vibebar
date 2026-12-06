@@ -68,7 +68,11 @@ fn chances(hour: &Value) -> String {
 /// (text, tooltip markup) from the wttr.in j1 JSON. `now_hour` drops past hours of today.
 pub fn view(w: &Value, now_hour: u32) -> Option<(String, String)> {
     let cur = w.get("current_condition")?.get(0)?;
-    let text = format!("{} {}°", weather_icon(s(cur, "weatherCode")), s(cur, "FeelsLikeC"));
+    let text = format!(
+        "{} {}°",
+        weather_icon(s(cur, "weatherCode")),
+        s(cur, "FeelsLikeC")
+    );
     let esc = ui::escape;
     let mut tip = format!(
         "<b>{} {}°</b>\nFeels like: {}°\nWind: {}Km/h\nHumidity: {}%\n",
@@ -86,7 +90,10 @@ pub fn view(w: &Value, now_hour: u32) -> Option<(String, String)> {
             _ => {}
         }
         tip.push_str(&format!("{}</b>\n", s(day, "date")));
-        let astro = day.get("astronomy").and_then(|a| a.get(0)).unwrap_or(&Value::Null);
+        let astro = day
+            .get("astronomy")
+            .and_then(|a| a.get(0))
+            .unwrap_or(&Value::Null);
         tip.push_str(&format!(
             "⬆️ {}° ⬇️ {}° 🌅 {} 🌇 {}\n",
             s(day, "maxtempC"),
@@ -94,7 +101,12 @@ pub fn view(w: &Value, now_hour: u32) -> Option<(String, String)> {
             s(astro, "sunrise"),
             s(astro, "sunset")
         ));
-        for hour in day.get("hourly").and_then(Value::as_array).into_iter().flatten() {
+        for hour in day
+            .get("hourly")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let h = format_time(s(hour, "time"));
             if i == 0 && h.parse::<i64>().unwrap_or(0) < now_hour as i64 - 2 {
                 continue;
@@ -177,7 +189,10 @@ mod tests {
         });
         let (text, tip) = view(&w, 12).unwrap();
         assert_eq!(text, "☀️ 8°");
-        assert!(tip.starts_with("<b>Sunny &amp; clear 9°</b>"), "description is escaped");
+        assert!(
+            tip.starts_with("<b>Sunny &amp; clear 9°</b>"),
+            "description is escaped"
+        );
         assert!(tip.contains("Today, 2026-12-06"));
         assert!(!tip.contains("00 ☀️"), "past hour of today is dropped");
         assert!(tip.contains("21 ⛅️ 7°  Cloudy, Rain 20%"));

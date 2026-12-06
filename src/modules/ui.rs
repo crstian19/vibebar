@@ -43,7 +43,11 @@ pub fn set_markup(label: &Label, cache: &mut String, markup: String) {
 
 /// Runs a shell command without blocking the UI and reaps it so no zombie is left.
 pub fn spawn_sh(command: &str) {
-    match std::process::Command::new("sh").arg("-c").arg(command).spawn() {
+    match std::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .spawn()
+    {
         Ok(mut child) => {
             std::thread::spawn(move || {
                 let _ = child.wait();

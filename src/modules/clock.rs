@@ -29,7 +29,9 @@ pub fn month_start(today: NaiveDate, offset: i32) -> NaiveDate {
 /// Calendar markup for the month of `first`, weeks starting on Sunday (en_US).
 pub fn calendar_markup(first: NaiveDate, today: NaiveDate) -> String {
     let mut out = format!("<big>{}</big>\n<tt><small>", first.format("%Y %B"));
-    out.push_str(&format!("<span color='{WEEKDAYS}'><b>Su Mo Tu We Th Fr Sa</b></span>\n"));
+    out.push_str(&format!(
+        "<span color='{WEEKDAYS}'><b>Su Mo Tu We Th Fr Sa</b></span>\n"
+    ));
     let mut day = first - ChronoDuration::days(first.weekday().num_days_from_sunday() as i64);
     loop {
         let mut line = String::new();
@@ -63,13 +65,19 @@ pub fn calendar_markup(first: NaiveDate, today: NaiveDate) -> String {
 }
 
 pub fn init(container: &gtk4::Box) {
-    let button = Button::builder().label(label_text()).has_frame(false).build();
+    let button = Button::builder()
+        .label(label_text())
+        .has_frame(false)
+        .build();
     button.add_css_class("btn");
     button.set_widget_name("clock");
     container.append(&button);
 
     let popover = Popover::builder()
-        .css_classes(vec!["standard-popover".to_string(), "calendar-popover".to_string()])
+        .css_classes(vec![
+            "standard-popover".to_string(),
+            "calendar-popover".to_string(),
+        ])
         .position(PositionType::Top)
         .autohide(false)
         .has_arrow(false)
@@ -161,8 +169,13 @@ mod tests {
         for off in 0..24 {
             let first = month_start(today, off);
             let m = calendar_markup(first, today);
-            let last = (first + ChronoDuration::days(31)).with_day(1).unwrap() - ChronoDuration::days(1);
-            assert!(m.contains(&format!("<b>{:2}</b>", last.day())), "{first}: missing day {}", last.day());
+            let last =
+                (first + ChronoDuration::days(31)).with_day(1).unwrap() - ChronoDuration::days(1);
+            assert!(
+                m.contains(&format!("<b>{:2}</b>", last.day())),
+                "{first}: missing day {}",
+                last.day()
+            );
         }
     }
 }

@@ -337,9 +337,21 @@ mod display_tests {
     #[test]
     fn display_text_cases() {
         let cases = [
-            ("ethernet", info("enp5s0", "Ethernet", None), "192.168.1.10/24 \u{f066}"),
-            ("wifi", info("wlan0", "WiFi", Some("home")), "\u{f1eb} home 192.168.1.10"),
-            ("disconnected", info("none", "Disconnected", None), "Disconnected \u{26a0}"),
+            (
+                "ethernet",
+                info("enp5s0", "Ethernet", None),
+                "192.168.1.10/24 \u{f066}",
+            ),
+            (
+                "wifi",
+                info("wlan0", "WiFi", Some("home")),
+                "\u{f1eb} home 192.168.1.10",
+            ),
+            (
+                "disconnected",
+                info("none", "Disconnected", None),
+                "Disconnected \u{26a0}",
+            ),
         ];
         for (name, i, want) in cases {
             assert_eq!(display_text(&i), want, "{name}");
@@ -358,6 +370,9 @@ mod display_tests {
     fn tooltip_ethernet_uses_bytes() {
         let mut i = info("enp5s0", "Ethernet", None);
         i.down_speed = 8_000; // bits/s
-        assert_eq!(tooltip_text(&i), "\u{f066} enp5s0\nIP: 192.168.1.10\n\u{f062} 0.0B/s \u{f063} 1.0kB/s");
+        assert_eq!(
+            tooltip_text(&i),
+            "\u{f066} enp5s0\nIP: 192.168.1.10\n\u{f062} 0.0B/s \u{f063} 1.0kB/s"
+        );
     }
 }
