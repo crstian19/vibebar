@@ -506,6 +506,18 @@ fn setup_button_signals(btn: &Button, id: &str, backend: &Arc<TrayBackend>) {
     btn.add_controller(gesture);
 }
 
+/// Picks the themed icon name only when it is usable. Some items (Telegram) send
+/// an empty name and only a pixmap; others send a name the theme lacks plus a
+/// pixmap. Both must fall back to the pixmap instead of a blank image.
+fn icon_name_to_use<'a>(
+    name: Option<&'a str>,
+    has_pixmap: bool,
+    in_theme: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let name = name.filter(|n| !n.trim().is_empty())?;
+    (!has_pixmap || in_theme(name)).then_some(name)
+}
+
 fn update_icon(btn: &Button, info: &TrayItemInfo) {
     let theme = gtk4::IconTheme::for_display(&gtk4::gdk::Display::default().unwrap());
     if let Some(path) = &info.icon_theme_path
@@ -514,7 +526,8 @@ fn update_icon(btn: &Button, info: &TrayItemInfo) {
         theme.add_search_path(path);
     }
 
-    if let Some(name) = &info.icon_name {
+    let has_pixmap = info.icon_pixmap.as_ref().is_some_and(|p| !p.is_empty());
+    if let Some(name) = icon_name_to_use(info.icon_name.as_deref(), has_pixmap, |n| theme.has_icon(n)) {
         let img = Image::builder().icon_name(name).pixel_size(18).build();
         btn.set_child(Some(&img));
     } else if let Some(pixmaps) = &info.icon_pixmap {
@@ -626,4 +639,24 @@ fn create_menu_vbox(
         vbox.append(&item_btn);
     }
     vbox
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::icon_name_to_use;
+
+    #[test]
+    fn icon_name_to_use_cases() {
+        let cases = [
+            ("empty name with pixmap uses pixmap", Some(""), true, false, None),
+            ("empty name without pixmap", Some(""), false, false, None),
+            ("no name", None, true, true, None),
+            ("themed name wins", Some("steam"), true, true, Some("steam")),
+            ("unthemed name with pixmap uses pixmap", Some("spotifast"), true, false, None),
+            ("unthemed name without pixmap is still tried", Some("x"), false, false, Some("x")),
+        ];
+        for (label, name, has_pixmap, in_theme, want) in cases {
+            assert_eq!(icon_name_to_use(name, has_pixmap, |_| in_theme), want, "{label}");
+        }
+    }
 }
