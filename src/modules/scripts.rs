@@ -21,6 +21,8 @@ pub struct Script {
     pub on_click: Option<&'static str>,
     pub on_middle: Option<&'static str>,
     pub on_right: Option<&'static str>,
+    /// Refresh on SIGRTMIN+N, like Waybar's `signal`.
+    pub signal: Option<i32>,
 }
 
 impl Script {
@@ -34,6 +36,7 @@ impl Script {
             on_click: None,
             on_middle: None,
             on_right: None,
+            signal: None,
         }
     }
 }
@@ -52,6 +55,9 @@ pub fn init(container: &gtk4::Box, script: Script) {
     container.append(&button);
 
     let refresh = Arc::new(tokio::sync::Notify::new());
+    if let Some(n) = script.signal {
+        crate::signals::on_rtmin(n, refresh.clone());
+    }
     let click = |command: &'static str, refresh: Arc<tokio::sync::Notify>| {
         move || {
             let refresh = refresh.clone();

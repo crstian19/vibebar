@@ -10,6 +10,8 @@ enum WorkspaceTarget {
     HyprlandId(i64),
     NiriId(u64),
     SwayName(String),
+    /// Scroll: +1 next, -1 previous workspace on this monitor (Hyprland only).
+    Relative(i32),
 }
 
 #[derive(Clone)]
@@ -17,6 +19,7 @@ struct WorkspaceButtonData {
     target: WorkspaceTarget,
     name: String,
     focused: bool,
+    urgent: bool,
     sort_key: i64,
 }
 
@@ -29,6 +32,17 @@ pub fn init(container: &gtk4::Box, monitor: Option<String>, persistent: &'static
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<WorkspaceButtonData>>();
     let (tx_ws, rx_ws) = tokio::sync::mpsc::unbounded_channel::<WorkspaceTarget>();
+
+    // Waybar `disable-scroll: false`: scrolling over the workspaces switches them.
+    let scroll = gtk4::EventControllerScroll::new(
+        gtk4::EventControllerScrollFlags::VERTICAL | gtk4::EventControllerScrollFlags::DISCRETE,
+    );
+    let tx_scroll = tx_ws.clone();
+    scroll.connect_scroll(move |_, _, dy| {
+        let _ = tx_scroll.send(WorkspaceTarget::Relative(if dy > 0.0 { 1 } else { -1 }));
+        glib::Propagation::Stop
+    });
+    workspaces_box.add_controller(scroll);
 
     let wbox = workspaces_box.clone();
     gtk4::glib::MainContext::default().spawn_local(async move {
@@ -64,6 +78,9 @@ fn update_workspaces(
         btn.add_css_class("btn");
         if ws.focused {
             btn.add_css_class("focused");
+        }
+        if ws.urgent {
+            btn.add_css_class("urgent");
         }
 
         let tx_clone = tx.clone();

@@ -11,3 +11,5 @@ pub mod media;
 pub mod ping;
 pub mod pulseaudio;
 pub mod system;
+pub mod vpn;
+pub mod weather;

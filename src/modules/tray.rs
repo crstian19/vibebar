@@ -215,7 +215,7 @@ impl TrayBackend {
 }
 
 pub fn init(container: &gtk4::Box, backend: Arc<TrayBackend>) {
-    let tray_box = Box::new(Orientation::Horizontal, 0);
+    let tray_box = Box::new(Orientation::Horizontal, 5);
     tray_box.set_widget_name("tray");
     container.append(&tray_box);
 
@@ -509,11 +509,11 @@ fn setup_button_signals(btn: &Button, id: &str, backend: &Arc<TrayBackend>) {
 /// Picks the themed icon name only when it is usable. Some items (Telegram) send
 /// an empty name and only a pixmap; others send a name the theme lacks plus a
 /// pixmap. Both must fall back to the pixmap instead of a blank image.
-fn icon_name_to_use<'a>(
-    name: Option<&'a str>,
+fn icon_name_to_use(
+    name: Option<&str>,
     has_pixmap: bool,
     in_theme: impl Fn(&str) -> bool,
-) -> Option<&'a str> {
+) -> Option<&str> {
     let name = name.filter(|n| !n.trim().is_empty())?;
     (!has_pixmap || in_theme(name)).then_some(name)
 }
@@ -528,7 +528,7 @@ fn update_icon(btn: &Button, info: &TrayItemInfo) {
 
     let has_pixmap = info.icon_pixmap.as_ref().is_some_and(|p| !p.is_empty());
     if let Some(name) = icon_name_to_use(info.icon_name.as_deref(), has_pixmap, |n| theme.has_icon(n)) {
-        let img = Image::builder().icon_name(name).pixel_size(18).build();
+        let img = Image::builder().icon_name(name).pixel_size(22).build();
         btn.set_child(Some(&img));
     } else if let Some(pixmaps) = &info.icon_pixmap {
         if let Some(pixmap) = pixmaps.iter().max_by_key(|p| p.width) {
@@ -552,7 +552,7 @@ fn update_icon(btn: &Button, info: &TrayItemInfo) {
             );
             let img = Image::builder()
                 .paintable(&gtk4::gdk::Texture::for_pixbuf(&pixbuf))
-                .pixel_size(18)
+                .pixel_size(22)
                 .build();
             btn.set_child(Some(&img));
         }

@@ -17,6 +17,27 @@ pub struct Audio {
     pub muted: bool,
     pub bluetooth: bool,
     pub mic_muted: bool,
+    /// Active port name, e.g. `analog-output-headphones`.
+    pub port: String,
+    pub description: String,
+}
+
+/// Waybar picks the icon from the port type; the default pair splits at 50 %.
+pub fn icon(a: &Audio) -> char {
+    let port = a.port.to_lowercase();
+    if port.contains("headphone") {
+        '\u{f025}'
+    } else if port.contains("headset") || port.contains("handsfree") {
+        '\u{f590}'
+    } else if port.contains("phone") || port.contains("portable") {
+        '\u{f095}'
+    } else if port.contains("car") {
+        '\u{f1b9}'
+    } else if a.volume < 50 {
+        '\u{f027}'
+    } else {
+        '\u{f028}'
+    }
 }
 
 pub fn view(a: &Audio) -> String {
@@ -24,7 +45,7 @@ pub fn view(a: &Audio) -> String {
     if a.muted {
         return format!("{source}  \u{f6a9} Muted");
     }
-    let icon = if a.volume < 50 { '\u{f027}' } else { '\u{f028}' };
+    let icon = icon(a);
     if a.bluetooth {
         format!("{source}  {icon}\u{f294} {}%", a.volume)
     } else {
@@ -64,6 +85,7 @@ pub fn init(container: &gtk4::Box) {
     glib::MainContext::default().spawn_local(async move {
         let mut cache = String::new();
         while let Some(a) = rx.recv().await {
+            btn.set_tooltip_text(Some(&format!("{} {}%", a.description, a.volume)));
             ui::set_label(&label, &mut cache, view(&a));
         }
     });
@@ -116,6 +138,13 @@ fn run(tx: tokio::sync::mpsc::UnboundedSender<Audio>) {
                             a.volume = (s.volume.avg().0 as f64 / 65536.0 * 100.0).round() as u32;
                             a.muted = s.mute;
                             a.bluetooth = s.name.as_deref().is_some_and(|n| n.starts_with("bluez"));
+                            a.port = s
+                                .active_port
+                                .as_ref()
+                                .and_then(|p| p.name.as_deref())
+                                .unwrap_or("")
+                                .to_string();
+                            a.description = s.description.as_deref().unwrap_or("").to_string();
                             let _ = tx.send(a.clone());
                         }
                     });
@@ -160,6 +189,7 @@ mod tests {
             ("mic muted", Audio { mic_muted: true, ..base.clone() }, "\u{f131} \u{f027} 40%"),
             ("sink muted", Audio { muted: true, ..base.clone() }, "\u{f130}  \u{f6a9} Muted"),
             ("bluetooth", Audio { bluetooth: true, ..base.clone() }, "\u{f130}  \u{f027}\u{f294} 40%"),
+            ("headphones port", Audio { port: "analog-output-headphones".into(), ..base.clone() }, "\u{f130} \u{f025} 40%"),
         ];
         for (name, a, want) in cases {
             assert_eq!(view(&a), want, "{name}");

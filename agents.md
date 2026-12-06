@@ -1,4 +1,4 @@
-# vibebar-p4 - Agents Documentation
+# vibebar - Agents Documentation
 
 Rust/GTK4 status bar for Wayland compositors (niri, Hyprland, sway). Personal-use only; many paths and commands are intentionally hard-coded (see README). This doc is for agents/contributors working on the code.
 
@@ -9,7 +9,7 @@ cargo run --release
 ```
 
 After completing changes, run `cargo build --release` and relaunch
-`target/release/vibebar-p4` in the active desktop session. The GTK application's
+`target/release/vibebar` in the active desktop session. The GTK application's
 single-instance replacement handles the old process. The sway startup script
 uses this release binary on the next boot; keep it current.
 
@@ -44,7 +44,7 @@ cargo clippy --all-targets -- -D warnings
 ### Layer-Shell Window
 
 - Layer: `Top`
-- Namespace: `vibebar-p4`
+- Namespace: `vibebar`
 - Anchors: bottom, left, right
 - Default size: full monitor width × `BAR_HEIGHT` (24px)
 - Exclusive zone: `24px` (`BAR_HEIGHT`)
