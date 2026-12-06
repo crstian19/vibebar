@@ -148,6 +148,8 @@ fn build_view(
     let mut out: Vec<WorkspaceButtonData> = workspaces
         .into_iter()
         .filter(|w| on_bar(&w.monitor))
+        // Only workspaces with windows, plus the one in use even when empty.
+        .filter(|w| w.windows > 0 || is_active(&w.monitor, w.id))
         .map(|w| WorkspaceButtonData {
             target: WorkspaceTarget::HyprlandId(w.id),
             focused: is_active(&w.monitor, w.id),
@@ -294,7 +296,14 @@ mod tests {
         view.urgent.lock().unwrap().insert(1);
         let got = build_view(
             &view,
-            vec![ws(1, "DP-2"), ws(4, "HDMI-A-1"), ws(7, "DP-2")],
+            vec![
+                Workspace {
+                    windows: 1,
+                    ..ws(1, "DP-2")
+                },
+                ws(4, "HDMI-A-1"),
+                ws(7, "DP-2"),
+            ],
             &[("DP-2".into(), 7), ("HDMI-A-1".into(), 4)],
         );
         let mut ids: Vec<(i64, bool, bool)> = got
@@ -326,6 +335,26 @@ mod tests {
     }
 
     #[test]
+    fn empty_workspaces_hide_unless_focused() {
+        let view = View {
+            monitor: Some("DP-2".into()),
+            persistent: &[],
+            urgent: Default::default(),
+        };
+        let busy = |id| Workspace {
+            windows: 2,
+            ..ws(id, "DP-2")
+        };
+        let got = build_view(
+            &view,
+            vec![busy(1), ws(2, "DP-2"), ws(3, "DP-2"), busy(5)],
+            &[("DP-2".into(), 3)],
+        );
+        let ids: Vec<i64> = got.iter().map(|w| w.sort_key).collect();
+        assert_eq!(ids, vec![1, 3, 5], "2 is empty and not in use");
+    }
+
+    #[test]
     fn step_target_wraps() {
         let ids = [1, 2, 3, 5];
         assert_eq!(step_target(&ids, Some(2), 1), Some(3));
@@ -342,7 +371,11 @@ mod tests {
             persistent: &[],
             urgent: Default::default(),
         };
-        let got = build_view(&view, vec![ws(1, "DP-2"), ws(4, "HDMI-A-1")], &[]);
+        let got = build_view(
+            &view,
+            vec![ws(1, "DP-2"), ws(4, "HDMI-A-1")],
+            &[("DP-2".into(), 1), ("HDMI-A-1".into(), 4)],
+        );
         assert_eq!(got.len(), 2);
     }
 }
