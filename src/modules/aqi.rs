@@ -71,14 +71,23 @@ async fn fetch_aqi(client: &reqwest::Client) -> String {
         && json.status == "ok"
         && let Some(data) = json.data
     {
-        return format!("{} {}", get_icon(data.aqi), data.aqi);
+        let color = match data.aqi {
+            ..50 => "#a6e3a1",
+            50..100 => "#f9e2af",
+            _ => "#ff4fa3",
+        };
+        return format!(
+            "<span foreground='{color}'>{}</span> {}",
+            get_icon(data.aqi),
+            data.aqi
+        );
     }
 
     " Error".to_string()
 }
 
 pub fn init(container: &gtk4::Box) {
-    let (button, label) = ui::label_button(" ...");
+    let (button, label) = ui::markup_button("");
     container.append(&button);
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -88,7 +97,7 @@ pub fn init(container: &gtk4::Box) {
     glib::MainContext::default().spawn_local(async move {
         let mut last_label = String::new();
         while let Some(text) = rx.recv().await {
-            ui::set_label(&label, &mut last_label, text);
+            ui::set_markup(&label, &mut last_label, text);
         }
     });
 

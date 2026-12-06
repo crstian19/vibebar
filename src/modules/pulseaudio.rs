@@ -40,28 +40,77 @@ pub fn icon(a: &Audio) -> char {
     }
 }
 
+/// Glow label: cyan volume icon (dim when muted), the level, a bluetooth mark,
+/// and a pink slashed mic only while the mic is muted.
 pub fn view(a: &Audio) -> String {
-    let source = if a.mic_muted { '\u{f131}' } else { '\u{f130}' };
-    if a.muted {
-        return format!("{source}  \u{f6a9} Muted");
-    }
-    let icon = icon(a);
-    if a.bluetooth {
-        format!("{source}  {icon}\u{f294} {}%", a.volume)
+    let icon = if a.muted { '\u{f6a9}' } else { icon(a) };
+    let color = if a.muted { "#5b5b70" } else { "#3dd6ff" };
+    let level = if a.muted {
+        "<span foreground='#5b5b70'>muted</span>".to_string()
     } else {
-        format!("{source} {icon} {}%", a.volume)
-    }
+        format!("{}%", a.volume)
+    };
+    let bt = if a.bluetooth { "\u{f294}" } else { "" };
+    let mic = if a.mic_muted {
+        " <span foreground='#ff4fa3'>\u{f131}</span>"
+    } else {
+        ""
+    };
+    format!("<span foreground='{color}'>{icon}{bt}</span> {level}{mic}")
 }
 
 pub fn init(container: &gtk4::Box) {
-    let (btn, label) = ui::label_button("");
+    let label = gtk4::Label::new(None);
+    label.set_use_markup(true);
+    // Slider that unfolds on hover or scroll and folds back after a moment.
+    let meter = crate::modules::glow::Meter::new(50);
+    meter.set_color(crate::modules::glow::BRAND2);
+    let reveal = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::SlideRight)
+        .transition_duration(260)
+        .child(&meter.area)
+        .build();
+    meter.area.set_margin_start(7);
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    row.append(&label);
+    row.append(&reveal);
+    let btn = ui::empty_button();
     btn.set_widget_name("pulseaudio");
+    btn.set_child(Some(&row));
     container.append(&btn);
+
+    let fold = Rc::new(RefCell::new(None::<glib::SourceId>));
+    let poke = {
+        let reveal = reveal.clone();
+        let fold = fold.clone();
+        move || {
+            reveal.set_reveal_child(true);
+            if let Some(id) = fold.borrow_mut().take() {
+                id.remove();
+            }
+            let reveal = reveal.clone();
+            let slot = fold.clone();
+            *fold.borrow_mut() = Some(glib::timeout_add_local_once(
+                std::time::Duration::from_millis(1600),
+                move || {
+                    slot.borrow_mut().take();
+                    reveal.set_reveal_child(false);
+                },
+            ));
+        }
+    };
+    let poke = Rc::new(poke);
+    let motion = gtk4::EventControllerMotion::new();
+    let p = poke.clone();
+    motion.connect_enter(move |_, _, _| p());
+    btn.add_controller(motion);
 
     let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     btn.add_controller(scroll.clone());
     let acc = Rc::new(RefCell::new(0.0));
+    let p = poke.clone();
     scroll.connect_scroll(move |_, _, dy| {
+        p();
         let mut acc = acc.borrow_mut();
         *acc += dy;
         while *acc <= -1.0 {
@@ -75,7 +124,13 @@ pub fn init(container: &gtk4::Box) {
         }
         glib::Propagation::Stop
     });
-    btn.connect_clicked(|_| ui::spawn_sh("pactl set-sink-mute @DEFAULT_SINK@ toggle"));
+    btn.connect_clicked(|b| {
+        ui::spawn_sh("pactl set-sink-mute @DEFAULT_SINK@ toggle");
+        // Shake the icon: restart the CSS animation.
+        b.remove_css_class("shake");
+        let b = b.clone();
+        glib::idle_add_local_once(move || b.add_css_class("shake"));
+    });
     ui::on_extra_clicks(
         &btn,
         Some(Box::new(|| {
@@ -90,8 +145,14 @@ pub fn init(container: &gtk4::Box) {
     glib::MainContext::default().spawn_local(async move {
         let mut cache = String::new();
         while let Some(a) = rx.recv().await {
-            btn.set_tooltip_text(Some(&format!("{} {}%", a.description, a.volume)));
-            ui::set_label(&label, &mut cache, view(&a));
+            btn.set_tooltip_text(Some(&format!(
+                "{} {}%\n{}",
+                a.description,
+                a.volume,
+                if a.mic_muted { "Mic muted" } else { "Mic on" }
+            )));
+            meter.set(0.0, if a.muted { 0.0 } else { a.volume as f64 });
+            ui::set_markup(&label, &mut cache, view(&a));
         }
     });
 
@@ -218,14 +279,18 @@ mod tests {
             ..Default::default()
         };
         let cases = [
-            ("low volume", base.clone(), "\u{f130} \u{f027} 40%"),
+            (
+                "low volume",
+                base.clone(),
+                "<span foreground='#3dd6ff'>\u{f027}</span> 40%",
+            ),
             (
                 "high volume",
                 Audio {
                     volume: 50,
                     ..base.clone()
                 },
-                "\u{f130} \u{f028} 50%",
+                "<span foreground='#3dd6ff'>\u{f028}</span> 50%",
             ),
             (
                 "mic muted",
@@ -233,7 +298,7 @@ mod tests {
                     mic_muted: true,
                     ..base.clone()
                 },
-                "\u{f131} \u{f027} 40%",
+                "<span foreground='#3dd6ff'>\u{f027}</span> 40% <span foreground='#ff4fa3'>\u{f131}</span>",
             ),
             (
                 "sink muted",
@@ -241,7 +306,7 @@ mod tests {
                     muted: true,
                     ..base.clone()
                 },
-                "\u{f130}  \u{f6a9} Muted",
+                "<span foreground='#5b5b70'>\u{f6a9}</span> <span foreground='#5b5b70'>muted</span>",
             ),
             (
                 "bluetooth",
@@ -249,7 +314,7 @@ mod tests {
                     bluetooth: true,
                     ..base.clone()
                 },
-                "\u{f130}  \u{f027}\u{f294} 40%",
+                "<span foreground='#3dd6ff'>\u{f027}\u{f294}</span> 40%",
             ),
             (
                 "headphones port",
@@ -257,7 +322,7 @@ mod tests {
                     port: "analog-output-headphones".into(),
                     ..base.clone()
                 },
-                "\u{f130} \u{f025} 40%",
+                "<span foreground='#3dd6ff'>\u{f025}</span> 40%",
             ),
         ];
         for (name, a, want) in cases {

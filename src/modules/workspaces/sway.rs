@@ -93,6 +93,7 @@ async fn send_workspaces(
                     name: w.name,
                     focused: w.focused,
                     urgent: false,
+                    occupied: false,
                     sort_key: w.num as i64,
                 })
                 .collect();

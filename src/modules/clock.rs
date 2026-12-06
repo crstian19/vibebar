@@ -1,22 +1,23 @@
-//! Clock with the old Waybar calendar: one month, coloured weekdays, ISO week
-//! numbers on the right, today highlighted. Scroll over the clock to change month.
+//! Clock: time in bold, date dimmed. Hover opens a calendar card that rises
+//! in: a month grid, Sunday first (en_US), ISO weeks on the right, today in a
+//! gradient circle. Scroll moves by month and the grid slides sideways.
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
 use gtk4::prelude::*;
 use gtk4::{
     Button, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags, Label,
-    Popover, PositionType,
+    Popover, PositionType, Stack, StackTransitionType,
 };
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-const DAYS: &str = "#ecc6d9";
-const WEEKS: &str = "#99ffdd";
-const WEEKDAYS: &str = "#ffcc66";
-const TODAY: &str = "#ff6699";
-
-fn label_text() -> String {
-    format!("\u{f017} {}", Local::now().format("%a %d %b %H:%M"))
+fn label_markup() -> String {
+    let now = Local::now();
+    format!(
+        "<span foreground='#3dd6ff'>\u{f017}</span> <b>{}</b>  <span foreground='#8b8ba3'>{}</span>",
+        now.format("%H:%M"),
+        now.format("%a %d %b")
+    )
 }
 
 /// First day of the month `offset` months away from `today`'s month.
@@ -26,49 +27,65 @@ pub fn month_start(today: NaiveDate, offset: i32) -> NaiveDate {
         .expect("valid first of month")
 }
 
-/// Calendar markup for the month of `first`, weeks starting on Sunday (en_US).
-pub fn calendar_markup(first: NaiveDate, today: NaiveDate) -> String {
-    let mut out = format!("<big>{}</big>\n<tt><small>", first.format("%Y %B"));
-    out.push_str(&format!(
-        "<span color='{WEEKDAYS}'><b>Su Mo Tu We Th Fr Sa</b></span>\n"
-    ));
+/// Rows of the month of `first`: ISO week (of the row's Monday) and the seven
+/// days from Sunday, `None` outside the month.
+pub fn month_weeks(first: NaiveDate) -> Vec<(u32, [Option<NaiveDate>; 7])> {
     let mut day = first - ChronoDuration::days(first.weekday().num_days_from_sunday() as i64);
+    let mut rows = Vec::new();
     loop {
-        let mut line = String::new();
-        for i in 0..7 {
-            let d = day + ChronoDuration::days(i);
-            let cell = if d.month() != first.month() {
-                "  ".to_string()
-            } else if d == today {
-                format!("<span color='{TODAY}'><b><u>{:2}</u></b></span>", d.day())
-            } else {
-                format!("<span color='{DAYS}'><b>{:2}</b></span>", d.day())
-            };
-            line.push_str(&cell);
-            line.push(' ');
+        let mut days = [None; 7];
+        for (i, slot) in days.iter_mut().enumerate() {
+            let d = day + ChronoDuration::days(i as i64);
+            if d.month() == first.month() {
+                *slot = Some(d);
+            }
         }
-        // ISO week of the Monday in this row.
-        let monday = day + ChronoDuration::days(1);
-        line.push_str(&format!(
-            "<span color='{WEEKS}'><b>W{:02}</b></span>",
-            monday.iso_week().week()
-        ));
-        out.push_str(&line);
+        let week = (day + ChronoDuration::days(1)).iso_week().week();
+        rows.push((week, days));
         day += ChronoDuration::days(7);
         if day.month() != first.month() || day.year() != first.year() {
             break;
         }
-        out.push('\n');
     }
-    out.push_str("</small></tt>");
-    out
+    rows
+}
+
+fn month_page(first: NaiveDate, today: NaiveDate) -> gtk4::Box {
+    let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let title = Label::new(Some(&first.format("%B %Y").to_string()));
+    title.add_css_class("cal-title");
+    title.set_halign(gtk4::Align::Start);
+    page.append(&title);
+    let grid = gtk4::Grid::builder().row_spacing(2).build();
+    for (i, h) in ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+        .iter()
+        .enumerate()
+    {
+        let l = Label::new(Some(h));
+        l.add_css_class("cal-head");
+        grid.attach(&l, i as i32, 0, 1, 1);
+    }
+    for (r, (week, days)) in month_weeks(first).iter().enumerate() {
+        for (c, d) in days.iter().enumerate() {
+            let l = Label::new(d.map(|d| d.day().to_string()).as_deref());
+            l.add_css_class("cal-day");
+            if *d == Some(today) {
+                l.add_css_class("today");
+            }
+            grid.attach(&l, c as i32, r as i32 + 1, 1, 1);
+        }
+        let w = Label::new(Some(&format!("W{week:02}")));
+        w.add_css_class("cal-week");
+        grid.attach(&w, 7, r as i32 + 1, 1, 1);
+    }
+    page.append(&grid);
+    page
 }
 
 pub fn init(container: &gtk4::Box) {
-    let button = Button::builder()
-        .label(label_text())
-        .has_frame(false)
-        .build();
+    let label = Label::new(None);
+    label.set_markup(&label_markup());
+    let button = Button::builder().child(&label).has_frame(false).build();
     button.add_css_class("btn");
     button.set_widget_name("clock");
     container.append(&button);
@@ -83,27 +100,54 @@ pub fn init(container: &gtk4::Box) {
         .has_arrow(false)
         .build();
     popover.set_parent(&button);
-    let cal = Label::builder().use_markup(true).build();
-    popover.set_child(Some(&cal));
+    let stack = Stack::builder()
+        .transition_duration(260)
+        .hhomogeneous(false)
+        .vhomogeneous(false)
+        .interpolate_size(true)
+        .build();
+    popover.set_child(Some(&stack));
 
     let offset = Rc::new(Cell::new(0i32));
-    let render = {
-        let cal = cal.clone();
+    // Show the month at `offset`, sliding from the side we move towards.
+    let show = {
+        let stack = stack.clone();
         let offset = offset.clone();
-        move || {
+        move |step: i32| {
             let today = Local::now().date_naive();
-            cal.set_markup(&calendar_markup(month_start(today, offset.get()), today));
+            let page = month_page(month_start(today, offset.get()), today);
+            let old = stack.visible_child();
+            stack.add_child(&page);
+            stack.set_transition_type(match step {
+                s if s > 0 => StackTransitionType::SlideLeft,
+                s if s < 0 => StackTransitionType::SlideRight,
+                _ => StackTransitionType::None,
+            });
+            stack.set_visible_child(&page);
+            if let Some(old) = old {
+                // Drop the old page once it has slid out.
+                let stack = stack.clone();
+                glib::timeout_add_local_once(Duration::from_millis(300), move || {
+                    if old.parent().is_some() && stack.visible_child().as_ref() != Some(&old) {
+                        stack.remove(&old);
+                    }
+                });
+            }
         }
     };
-    let render = Rc::new(render);
+    let show = Rc::new(show);
 
     let motion = EventControllerMotion::new();
     {
-        let (p, render, offset) = (popover.clone(), render.clone(), offset.clone());
+        let (p, show, offset) = (popover.clone(), show.clone(), offset.clone());
         motion.connect_enter(move |_, _, _| {
             offset.set(0);
-            render();
+            show(0);
+            // Restart the rise-in animation each time it opens.
+            p.remove_css_class("rising");
             p.popup();
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.add_css_class("rising"));
         });
     }
     {
@@ -116,10 +160,11 @@ pub fn init(container: &gtk4::Box) {
         EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
     );
     {
-        let (render, offset) = (render.clone(), offset.clone());
+        let (show, offset) = (show.clone(), offset.clone());
         scroll.connect_scroll(move |_, _, dy| {
-            offset.set(offset.get() + if dy > 0.0 { 1 } else { -1 });
-            render();
+            let step = if dy > 0.0 { 1 } else { -1 };
+            offset.set(offset.get() + step);
+            show(step);
             glib::Propagation::Stop
         });
     }
@@ -127,10 +172,10 @@ pub fn init(container: &gtk4::Box) {
 
     let mut last = String::new();
     glib::timeout_add_local(Duration::from_secs(10), move || {
-        let text = label_text();
-        if text != last {
-            button.set_label(&text);
-            last = text;
+        let markup = label_markup();
+        if markup != last {
+            label.set_markup(&markup);
+            last = markup;
         }
         glib::ControlFlow::Continue
     });
@@ -154,27 +199,33 @@ mod tests {
     }
 
     #[test]
-    fn calendar_highlights_today_and_rows() {
-        let m = calendar_markup(d(2026, 12, 1), d(2026, 12, 6));
-        assert!(m.starts_with("<big>2026 December</big>"));
-        assert!(m.contains(&format!("<span color='{TODAY}'><b><u> 6</u></b></span>")));
-        // Dec 2026 starts on Tuesday: 5 rows of weeks.
-        assert_eq!(m.matches("<b>W").count(), 5);
-        assert!(m.contains("W49"), "week of Mon Nov 30 is ISO 49");
+    fn december_2026_rows() {
+        let rows = month_weeks(d(2026, 12, 1));
+        // Starts on Tuesday: 5 rows, first two cells empty.
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].0, 49, "week of Mon Nov 30 is ISO 49");
+        assert_eq!(rows[0].1[0], None);
+        assert_eq!(rows[0].1[2], Some(d(2026, 12, 1)));
+        assert_eq!(rows[4].1[4], Some(d(2026, 12, 31)));
+        assert_eq!(rows[4].1[5], None);
     }
 
     #[test]
-    fn calendar_every_month_has_all_days() {
+    fn every_month_has_every_day_once() {
         let today = d(2026, 1, 1);
-        for off in 0..24 {
+        for off in 0..36 {
             let first = month_start(today, off);
-            let m = calendar_markup(first, today);
-            let last =
-                (first + ChronoDuration::days(31)).with_day(1).unwrap() - ChronoDuration::days(1);
+            let days: Vec<NaiveDate> = month_weeks(first)
+                .iter()
+                .flat_map(|(_, d)| d.iter().flatten().copied())
+                .collect();
+            let next = month_start(first, 1);
+            let len = (next - first).num_days() as usize;
+            assert_eq!(days.len(), len, "{first}");
+            assert_eq!(days.first(), Some(&first));
             assert!(
-                m.contains(&format!("<b>{:2}</b>", last.day())),
-                "{first}: missing day {}",
-                last.day()
+                days.windows(2)
+                    .all(|w| w[1] - w[0] == ChronoDuration::days(1))
             );
         }
     }

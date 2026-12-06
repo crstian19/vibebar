@@ -47,6 +47,7 @@ impl WorkspaceState {
                 name: name.clone(),
                 focused: *focused,
                 urgent: false,
+                occupied: false,
                 sort_key: *idx as i64,
             })
             .collect()

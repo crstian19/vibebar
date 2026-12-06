@@ -9,6 +9,7 @@ struct Workspace {
     id: i64,
     name: String,
     monitor: String,
+    windows: i64,
 }
 
 /// Which workspaces one bar shows.
@@ -151,6 +152,7 @@ fn build_view(
             target: WorkspaceTarget::HyprlandId(w.id),
             focused: is_active(&w.monitor, w.id),
             urgent: urgent.contains(&w.id),
+            occupied: w.windows > 0,
             name: w.name,
             sort_key: w.id,
         })
@@ -162,6 +164,7 @@ fn build_view(
                 name: id.to_string(),
                 focused: false,
                 urgent: false,
+                occupied: false,
                 sort_key: id,
             });
         }
@@ -230,7 +233,13 @@ fn read_workspaces() -> Option<Vec<Workspace>> {
                     .and_then(|m| m.as_str())
                     .unwrap_or_default()
                     .to_string();
-                Some(Workspace { id, name, monitor })
+                let windows = w.get("windows").and_then(|n| n.as_i64()).unwrap_or(0);
+                Some(Workspace {
+                    id,
+                    name,
+                    monitor,
+                    windows,
+                })
             })
             .collect(),
     )
@@ -271,6 +280,7 @@ mod tests {
             id,
             name: id.to_string(),
             monitor: monitor.into(),
+            windows: 0,
         }
     }
 

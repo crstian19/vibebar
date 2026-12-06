@@ -1,3 +1,4 @@
+use crate::modules::ui;
 use gtk4::prelude::*;
 use gtk4::{Box, Button, Label, Orientation};
 use std::fs;
@@ -21,11 +22,29 @@ pub fn init(container: &gtk4::Box) {
     module_box.set_widget_name("network-module");
     container.append(&module_box);
 
-    let label = Label::builder().label(" ...").build();
+    let label = Label::builder().use_markup(true).build();
+    // Live up/down rates unfold next to the address on hover.
+    let rates = Label::new(None);
+    rates.add_css_class("net-rates");
+    rates.set_margin_start(7);
+    let reveal = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::SlideRight)
+        .transition_duration(260)
+        .child(&rates)
+        .build();
+    let row = Box::new(Orientation::Horizontal, 0);
+    row.append(&label);
+    row.append(&reveal);
     let btn = Button::new();
     btn.add_css_class("btn");
-    btn.set_child(Some(&label));
+    btn.set_child(Some(&row));
     module_box.append(&btn);
+    let motion = gtk4::EventControllerMotion::new();
+    let r = reveal.clone();
+    motion.connect_enter(move |_, _, _| r.set_reveal_child(true));
+    let r = reveal.clone();
+    motion.connect_leave(move |_| r.set_reveal_child(false));
+    btn.add_controller(motion);
 
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, NetworkInfo)>();
 
@@ -35,8 +54,15 @@ pub fn init(container: &gtk4::Box) {
         let mut last_tooltip = String::new();
         while let Some((display_text, info)) = rx.recv().await {
             if display_text != last_display_text {
-                label.set_label(&display_text);
+                label.set_markup(&display_text);
                 last_display_text = display_text;
+            }
+            if reveal.reveals_child() {
+                rates.set_text(&format!(
+                    "↑{} ↓{}",
+                    format_rate(info.up_speed as f64 / 8.0, "B"),
+                    format_rate(info.down_speed as f64 / 8.0, "B")
+                ));
             }
             let tip = tooltip_text(&info);
             if tip != last_tooltip {
@@ -305,15 +331,20 @@ mod tests {
 }
 
 /// Label text with the same formats as the old Waybar network module.
+/// Glow label markup: purple network icon and the address without the mask.
 pub fn display_text(info: &NetworkInfo) -> String {
     if info.interface == "none" {
-        return "Disconnected \u{26a0}".to_string();
+        return "<span foreground='#ff4fa3'>\u{26a0}</span> offline".to_string();
     }
     let ip = info.ip_cidr.split('/').next().unwrap_or("0.0.0.0");
     if info.conn_type == "WiFi" {
-        format!("\u{f1eb} {} {}", info.ssid.as_deref().unwrap_or(""), ip)
+        format!(
+            "<span foreground='#9b8eff'>\u{f1eb}</span> {} {}",
+            ui::escape(info.ssid.as_deref().unwrap_or("")),
+            ip
+        )
     } else {
-        format!("{} \u{f066}", info.ip_cidr)
+        format!("<span foreground='#9b8eff'>\u{f796}</span> {ip}")
     }
 }
 
@@ -340,17 +371,17 @@ mod display_tests {
             (
                 "ethernet",
                 info("enp5s0", "Ethernet", None),
-                "192.168.1.10/24 \u{f066}",
+                "<span foreground='#9b8eff'>\u{f796}</span> 192.168.1.10",
             ),
             (
                 "wifi",
                 info("wlan0", "WiFi", Some("home")),
-                "\u{f1eb} home 192.168.1.10",
+                "<span foreground='#9b8eff'>\u{f1eb}</span> home 192.168.1.10",
             ),
             (
                 "disconnected",
                 info("none", "Disconnected", None),
-                "Disconnected \u{26a0}",
+                "<span foreground='#ff4fa3'>\u{26a0}</span> offline",
             ),
         ];
         for (name, i, want) in cases {

@@ -19,13 +19,6 @@ pub fn label_button(label_text: &str) -> (Button, Label) {
     (button, label)
 }
 
-pub fn set_label(label: &Label, cache: &mut String, text: String) {
-    if text != *cache {
-        label.set_label(&text);
-        *cache = text;
-    }
-}
-
 /// Button whose label is Pango markup, for modules that colour parts of their text.
 pub fn markup_button(markup: &str) -> (Button, Label) {
     let (button, label) = label_button("");
