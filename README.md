@@ -8,14 +8,15 @@ my Waybar config: same layout, same modules, same crstian.me look.
 
 ```text
 left:   disk  ram-gauge  memory  cpu  temps (CPU, GPU, NVMe)  paru
-center: hyprland workspaces (per monitor, persistent 1-5, scroll, urgent)
-right:  spotifast  aqi  weather  ping  claudebar  audio  vpn  network  clock  tray
+center: hyprland workspaces (per monitor, only those with windows, scroll, urgent)
+right:  spotifast  aqi  weather  ping  claude  audio  vpn  network  clock  tray
 ```
 
 Everything that Waybar ran as a script every few seconds is native now
-(memory gauge, ping and public IP, weather, VPN egress). Only `paru -Qu`
-and `claudebar` still run as commands. `pkill -RTMIN+N vibebar` refreshes the
-modules that had a Waybar `signal` (8 paru, 9 vpn, 13 claudebar).
+(memory gauge, ping and public IP, weather, VPN egress, Claude usage read
+from the Claude Code status line cache). Only `paru -Qu` still runs as a
+command. `pkill -RTMIN+N vibebar` refreshes the modules that had a Waybar
+`signal` (8 paru, 9 vpn).
 
 The bar renders on the GPU (GTK picks GL or Vulkan): the animations run there
 instead of on the CPU. `GSK_RENDERER=cairo` still forces software rendering.
@@ -66,7 +67,7 @@ right:  mpris  scripts  network  aqi  battery  brightness  power_profile  mic  v
 | `network` | Default-route interface, IP, optional SSID, live up/down traffic with auto unit scaling. Hover → popover with details. Click → `footclient nmtui`. Traffic 1s, IP/SSID every 60 ticks. |
 | `workspaces` | Auto-detects **niri → Hyprland → sway**. Clickable workspace buttons with fixed icon mapping for names `1`–`7`. |
 | `mpris` | Active player artist/title + playback-state icon. Click → `playerctl play-pause`. Truncates to ~60 chars. 1s. |
-| `volume` | Default sink volume %, scroll adjusts ±5% via `wpctl`, click toggles mute. Reactive via libpulse subscription. |
+| `volume` | Default sink volume %, scroll adjusts ±5% via `wpctl`, click opens the mixer card (output devices, output and mic levels, per-app volume and mute). Reactive via libpulse subscription. |
 | `mic` | Default source; hidden unless muted. Click toggles mute via `wpctl`. Reactive via libpulse subscription. |
 | `battery` | Aggregated `BAT0`/`BAT1` capacity with charging icon. Auto-hides when no battery is present. 30s. |
 | `brightness` | Backlight %. Scroll adjusts ±5% via `brightnessctl`. Reads directly from sysfs; updates reactively via inotify on the brightness file. Auto-hides when no backlight device exists. |
