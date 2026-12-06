@@ -4,6 +4,7 @@ pub mod clock;
 pub mod glow;
 pub mod media;
 pub mod mixer;
+pub mod nan;
 pub mod network;
 pub mod ping;
 pub mod pulseaudio;

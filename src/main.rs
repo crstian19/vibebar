@@ -161,6 +161,7 @@ fn create_window(
     modules::weather::init(&info_pill);
     modules::ping::init(&info_pill);
     modules::claude::init(&info_pill);
+    modules::nan::init(&info_pill);
     let net_pill = pill(&right);
     modules::pulseaudio::init(&net_pill);
     modules::vpn::init(&net_pill);
