@@ -1,6 +1,7 @@
 //! Waybar-style pulseaudio module: mic state + sink volume in one label.
-//! Left click mutes the sink, middle cycles the output, right mutes the mic,
-//! scroll changes the volume by 5 %.
+//! Left click opens the mixer card, middle cycles the output, right mutes the
+//! mic, scroll changes the volume by 5 %.
+use crate::modules::mixer::{self, App, Device, Mixer, MixerCard};
 use crate::modules::{ui, wpctl};
 use gtk4::prelude::*;
 use gtk4::{EventControllerScroll, EventControllerScrollFlags};
@@ -20,6 +21,13 @@ pub struct Audio {
     /// Active port name, e.g. `analog-output-headphones`.
     pub port: String,
     pub description: String,
+}
+
+/// Everything the pulse thread reports: the label's view and the mixer's.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct State {
+    pub audio: Audio,
+    pub mixer: Mixer,
 }
 
 /// Waybar picks the icon from the port type; the default pair splits at 50 %.
@@ -124,13 +132,38 @@ pub fn init(container: &gtk4::Box) {
         }
         glib::Propagation::Stop
     });
-    btn.connect_clicked(|b| {
-        ui::spawn_sh("pactl set-sink-mute @DEFAULT_SINK@ toggle");
-        // Shake the icon: restart the CSS animation.
-        b.remove_css_class("shake");
-        let b = b.clone();
-        glib::idle_add_local_once(move || b.add_css_class("shake"));
-    });
+    let card = MixerCard::new(&btn);
+    // A click on the button while the card is open first closes it (autohide);
+    // without this the same click would open it again at once.
+    // So the guard only swallows the click whose press closed the card, the
+    // close time is compared with the time of this click's own press.
+    let closed_at = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
+    let pressed_at = Rc::new(std::cell::Cell::new(None::<std::time::Instant>));
+    {
+        let closed_at = closed_at.clone();
+        card.popover
+            .connect_closed(move |_| closed_at.set(Some(std::time::Instant::now())));
+    }
+    {
+        let pressed_at = pressed_at.clone();
+        let press = gtk4::GestureClick::new();
+        press.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        press.connect_pressed(move |_, _, _, _| pressed_at.set(Some(std::time::Instant::now())));
+        btn.add_controller(press);
+    }
+    {
+        let card = card.clone();
+        btn.connect_clicked(move |_| {
+            let slack = std::time::Duration::from_millis(50);
+            let closed_by_this_press = match (closed_at.get(), pressed_at.get()) {
+                (Some(closed), Some(pressed)) => closed + slack >= pressed,
+                _ => false,
+            };
+            if !closed_by_this_press && !card.popover.is_visible() {
+                card.popover.popup();
+            }
+        });
+    }
     ui::on_extra_clicks(
         &btn,
         Some(Box::new(|| {
@@ -141,10 +174,12 @@ pub fn init(container: &gtk4::Box) {
         })),
     );
 
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Audio>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<State>();
     glib::MainContext::default().spawn_local(async move {
         let mut cache = String::new();
-        while let Some(a) = rx.recv().await {
+        while let Some(state) = rx.recv().await {
+            card.update(&state.mixer);
+            let a = state.audio;
             btn.set_tooltip_text(Some(&format!(
                 "{} {}%\n{}",
                 a.description,
@@ -160,14 +195,14 @@ pub fn init(container: &gtk4::Box) {
 }
 
 /// Reconnects whenever the server goes away (e.g. `systemctl --user restart pipewire-pulse`).
-fn run(tx: tokio::sync::mpsc::UnboundedSender<Audio>) {
+fn run(tx: tokio::sync::mpsc::UnboundedSender<State>) {
     while !tx.is_closed() {
         connect_once(&tx);
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
 }
 
-fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<Audio>) {
+fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<State>) {
     let tx = tx.clone();
     let Some(mut mainloop) = Mainloop::new() else {
         return;
@@ -202,7 +237,7 @@ fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<Audio>) {
         }
     }
 
-    let audio = Rc::new(RefCell::new(Audio::default()));
+    let audio = Rc::new(RefCell::new(State::default()));
     let refresh = {
         let context = context.clone();
         move || {
@@ -213,12 +248,22 @@ fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<Audio>) {
                 let sink = info.default_sink_name.as_deref().map(str::to_string);
                 let source = info.default_source_name.as_deref().map(str::to_string);
                 let introspect = ctx.borrow().introspect();
+                {
+                    let mut st = audio.borrow_mut();
+                    st.mixer.default_sink = sink.clone().unwrap_or_default();
+                    if source.is_none() {
+                        // No default input any more: drop the stale one.
+                        st.mixer.source = None;
+                        st.audio.mic_muted = false;
+                    }
+                }
                 if let Some(sink) = sink {
                     let (tx, audio) = (tx.clone(), audio.clone());
                     introspect.get_sink_info_by_name(&sink, move |res| {
                         if let ListResult::Item(s) = res {
-                            let mut a = audio.borrow_mut();
-                            a.volume = (s.volume.avg().0 as f64 / 65536.0 * 100.0).round() as u32;
+                            let mut st = audio.borrow_mut();
+                            let a = &mut st.audio;
+                            a.volume = mixer::volume_pct(s.volume.avg().0);
                             a.muted = s.mute;
                             a.bluetooth = s.name.as_deref().is_some_and(|n| n.starts_with("bluez"));
                             a.port = s
@@ -228,7 +273,7 @@ fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<Audio>) {
                                 .unwrap_or("")
                                 .to_string();
                             a.description = s.description.as_deref().unwrap_or("").to_string();
-                            let _ = tx.send(a.clone());
+                            let _ = tx.send(st.clone());
                         }
                     });
                 }
@@ -236,12 +281,64 @@ fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<Audio>) {
                     let (tx, audio) = (tx.clone(), audio.clone());
                     introspect.get_source_info_by_name(&source, move |res| {
                         if let ListResult::Item(s) = res {
-                            let mut a = audio.borrow_mut();
-                            a.mic_muted = s.mute;
-                            let _ = tx.send(a.clone());
+                            let mut st = audio.borrow_mut();
+                            st.audio.mic_muted = s.mute;
+                            st.mixer.source = Some(Device {
+                                name: s.name.as_deref().unwrap_or("").to_string(),
+                                description: s.description.as_deref().unwrap_or("").to_string(),
+                                volume: mixer::volume_pct(s.volume.avg().0),
+                                muted: s.mute,
+                            });
+                            let _ = tx.send(st.clone());
                         }
                     });
                 }
+                // Every output device, for the card's device list.
+                let found = Rc::new(RefCell::new(Vec::new()));
+                let (tx2, audio2) = (tx.clone(), audio.clone());
+                introspect.get_sink_info_list(move |res| match res {
+                    ListResult::Item(s) => found.borrow_mut().push(Device {
+                        name: s.name.as_deref().unwrap_or("").to_string(),
+                        description: s.description.as_deref().unwrap_or("").to_string(),
+                        volume: mixer::volume_pct(s.volume.avg().0),
+                        muted: s.mute,
+                    }),
+                    ListResult::End => {
+                        let mut st = audio2.borrow_mut();
+                        st.mixer.sinks = found.take();
+                        let _ = tx2.send(st.clone());
+                    }
+                    ListResult::Error => {}
+                });
+                // Every app that is playing.
+                let found = Rc::new(RefCell::new(Vec::new()));
+                let (tx, audio) = (tx.clone(), audio.clone());
+                introspect.get_sink_input_info_list(move |res| match res {
+                    ListResult::Item(i) if i.has_volume => {
+                        use pulse::proplist::properties as p;
+                        let (name, icon) = mixer::app_identity(
+                            i.proplist.get_str(p::APPLICATION_NAME).as_deref(),
+                            i.proplist.get_str(p::APPLICATION_ICON_NAME).as_deref(),
+                            i.proplist.get_str(p::APPLICATION_PROCESS_BINARY).as_deref(),
+                            i.name.as_deref(),
+                        );
+                        found.borrow_mut().push(App {
+                            index: i.index,
+                            name,
+                            icon,
+                            volume: mixer::volume_pct(i.volume.avg().0),
+                            muted: i.mute,
+                        });
+                    }
+                    ListResult::End => {
+                        let mut st = audio.borrow_mut();
+                        let mut apps = found.take();
+                        apps.sort_by(|a, b| a.name.cmp(&b.name).then(a.index.cmp(&b.index)));
+                        st.mixer.apps = apps;
+                        let _ = tx.send(st.clone());
+                    }
+                    _ => {}
+                });
             });
         }
     };
@@ -252,13 +349,16 @@ fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<Audio>) {
         .set_subscribe_callback(Some(Box::new(move |fac, _, _| {
             if matches!(
                 fac,
-                Some(Facility::Sink | Facility::Source | Facility::Server)
+                Some(Facility::Sink | Facility::Source | Facility::Server | Facility::SinkInput)
             ) {
                 refresh();
             }
         })));
     context.borrow_mut().subscribe(
-        InterestMaskSet::SINK | InterestMaskSet::SOURCE | InterestMaskSet::SERVER,
+        InterestMaskSet::SINK
+            | InterestMaskSet::SOURCE
+            | InterestMaskSet::SERVER
+            | InterestMaskSet::SINK_INPUT,
         |_| {},
     );
     loop {

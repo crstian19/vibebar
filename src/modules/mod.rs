@@ -3,6 +3,7 @@ pub mod claude;
 pub mod clock;
 pub mod glow;
 pub mod media;
+pub mod mixer;
 pub mod network;
 pub mod ping;
 pub mod pulseaudio;
