@@ -131,7 +131,7 @@ fn create_window(
     system::temperature(left, "GPU", Sensor::HwmonName("amdgpu"));
     system::temperature(
         left,
-        "SMSG",
+        "NVME",
         Sensor::DeviceDir("/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/nvme/nvme0"),
     );
     system::temperature(
