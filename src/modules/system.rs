@@ -1,6 +1,6 @@
 //! System modules laid out like the old Waybar config: disk, memory bars,
 //! memory, cpu and temperatures. All read procfs/sysfs directly, no subprocess.
-use crate::modules::glow::{self, Meter, Spark, Tween};
+use crate::modules::glow::{self, Meter, Spark};
 use crate::modules::ui;
 use gtk4::prelude::*;
 use std::path::{Path, PathBuf};
@@ -287,22 +287,9 @@ pub fn cpu(container: &gtk4::Box) {
         .collect();
     let mut last = (0u64, 0u64);
     let mut last_cores: Vec<(u64, u64)> = Vec::new();
-    // The percentage counts up/down to each new sample instead of jumping.
-    let shown = Tween::new(0.0, 600, glow::ease_out_cubic);
-    let ghz = std::rc::Rc::new(std::cell::Cell::new(0.0));
-    let render = {
-        let label = label.clone();
-        let ghz = ghz.clone();
-        move |v: f64| {
-            label.set_markup(&format!(
-                "{} {:>2.0}% <span foreground='#8b8ba3'>{:.1}GHz</span>",
-                tint(glow::heat(v / 100.0), "\u{f2db}"),
-                v,
-                ghz.get()
-            ));
-        }
-    };
-    let render = std::rc::Rc::new(render);
+    // Updates every second: no tween here. A 600 ms count-up per second keeps
+    // the frame clock running nonstop (~100 frames/s at 165 Hz).
+    let mut cache = String::new();
     every(1, move || {
         let Ok(stat) = std::fs::read_to_string("/proc/stat") else {
             return;
@@ -330,10 +317,17 @@ pub fn cpu(container: &gtk4::Box) {
         if btn.tooltip_text().as_deref() != Some(tip.as_str()) {
             btn.set_tooltip_text(Some(&tip));
         }
-        ghz.set(avg_freq_ghz(&freq_files));
         spark.push(usage);
-        let r = render.clone();
-        shown.set(&label, usage, move |v| r(v));
+        ui::set_markup(
+            &label,
+            &mut cache,
+            format!(
+                "{} {:>2.0}% <span foreground='#8b8ba3'>{:.1}GHz</span>",
+                tint(glow::heat(usage / 100.0), "\u{f2db}"),
+                usage,
+                avg_freq_ghz(&freq_files)
+            ),
+        );
     });
 }
 

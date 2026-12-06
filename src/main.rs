@@ -82,14 +82,10 @@ fn create_window(
     right_spacer.set_hexpand(true);
     right.append(&right_spacer);
 
-    // Brand rail on top (its gradient drifts via CSS), bar content below.
-    let rail = Box::new(Orientation::Horizontal, 0);
-    rail.add_css_class("rail");
-    // VIBEBAR_RAIL=static keeps the gradient still (to measure what the drift costs).
-    if std::env::var("VIBEBAR_RAIL").as_deref() == Ok("static") {
-        rail.add_css_class("static");
-    }
-    rail.set_height_request(2);
+    // Brand rail on top, bar content below. The gradient drifts in steps
+    // (VIBEBAR_RAIL=static keeps it still).
+    let animate_rail = std::env::var("VIBEBAR_RAIL").as_deref() != Ok("static");
+    let rail = modules::glow::rail(animate_rail);
     let column = Box::new(Orientation::Vertical, 0);
     column.set_widget_name("bar");
     content.set_vexpand(true);

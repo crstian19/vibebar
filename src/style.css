@@ -34,18 +34,10 @@ window {
     padding: 0 6px;
 }
 
-/* --- Rail: the blog's cyan → purple → pink gradient, drifting slowly --- */
+/* --- Rail: drawn and stepped in code (glow::rail), not a CSS animation,
+ * so it does not redraw the bar on every display refresh --- */
 .rail {
     min-height: 2px;
-    opacity: 0.85;
-    background-image: linear-gradient(90deg, @brand2, @brand, @brand3, @brand2, @brand, @brand3, @brand2);
-    background-size: 300% 100%;
-    animation: rail-drift 16s linear infinite;
-}
-
-@keyframes rail-drift {
-    from { background-position: 0% 0; }
-    to   { background-position: 100% 0; }
 }
 
 /* --- Pills --- */
@@ -344,8 +336,4 @@ popover.standard-popover.rising > contents {
     background-color: @brand2;
     border-radius: 6px;
     padding: 1px 6px;
-}
-
-.rail.static {
-    animation: none;
 }
