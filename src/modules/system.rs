@@ -387,11 +387,7 @@ pub fn temperature(container: &gtk4::Box, name: &'static str, sensor: Sensor) {
             } else {
                 "\u{f2c9}"
             };
-            let text = format!(
-                "{} {}",
-                tint(rgb, icon),
-                tint(rgb, &format!("{} {c}°", name.to_lowercase()))
-            );
+            let text = format!("{} {}", tint(rgb, icon), tint(rgb, &format!("{name} {c}°")));
             if text != cache {
                 btn.set_tooltip_text(Some(&format!("{name} {c}°C")));
             }
