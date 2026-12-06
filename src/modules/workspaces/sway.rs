@@ -92,6 +92,7 @@ async fn send_workspaces(
                     target: WorkspaceTarget::SwayName(w.name.clone()),
                     name: w.name,
                     focused: w.focused,
+                    urgent: false,
                     sort_key: w.num as i64,
                 })
                 .collect();

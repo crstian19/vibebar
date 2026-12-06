@@ -40,7 +40,7 @@
       in
       {
         packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "vibebar-p4";
+          pname = "vibebar";
           version = "0.1.0";
           src = ./.;
 
@@ -51,7 +51,7 @@
           inherit nativeBuildInputs buildInputs;
 
           postInstall = ''
-            wrapProgram $out/bin/vibebar-p4 \
+            wrapProgram $out/bin/vibebar \
               --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath buildInputs} \
               --prefix PATH : ${pkgs.lib.makeBinPath runtimeInputs}
           '';
@@ -65,17 +65,17 @@
     ) // {
       nixosModules.default = { config, lib, pkgs, ... }:
         let
-          cfg = config.programs.vibebar-p4;
+          cfg = config.programs.vibebar;
         in
         {
-          options.programs.vibebar-p4 = {
-            enable = lib.mkEnableOption "vibebar-p4";
+          options.programs.vibebar = {
+            enable = lib.mkEnableOption "vibebar";
 
             package = lib.mkOption {
               type = lib.types.package;
               default = self.packages.${pkgs.system}.default;
-              defaultText = lib.literalExpression "vibebar-p4.packages.\${pkgs.system}.default";
-              description = "vibebar-p4 package to run.";
+              defaultText = lib.literalExpression "vibebar.packages.\${pkgs.system}.default";
+              description = "vibebar package to run.";
             };
 
             enablePowerProfilesDaemon = lib.mkOption {
@@ -90,15 +90,15 @@
             services.udev.packages = [ pkgs.brightnessctl ];
             services.power-profiles-daemon.enable = lib.mkIf cfg.enablePowerProfilesDaemon true;
 
-            systemd.user.services.vibebar-p4 = {
+            systemd.user.services.vibebar = {
               Unit = {
-                Description = "vibebar-p4 status bar";
+                Description = "vibebar status bar";
                 After = [ "graphical-session.target" ];
                 PartOf = [ "graphical-session.target" ];
               };
 
               Service = {
-                ExecStart = "${cfg.package}/bin/vibebar-p4";
+                ExecStart = "${cfg.package}/bin/vibebar";
                 Restart = "on-failure";
               };
 

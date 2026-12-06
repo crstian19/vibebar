@@ -46,6 +46,7 @@ impl WorkspaceState {
                 target: WorkspaceTarget::NiriId(*id),
                 name: name.clone(),
                 focused: *focused,
+                urgent: false,
                 sort_key: *idx as i64,
             })
             .collect()

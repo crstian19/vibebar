@@ -16,6 +16,8 @@ struct Workspace {
 struct View {
     monitor: Option<String>,
     persistent: &'static [i64],
+    /// Workspaces with an urgent window, cleared when they become active.
+    urgent: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<i64>>>,
 }
 
 pub(super) fn is_available() -> bool {
@@ -28,17 +30,19 @@ pub(super) fn run(
     mut rx_ws: tokio::sync::mpsc::UnboundedReceiver<WorkspaceTarget>,
     tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>,
 ) {
-    let view = View { monitor, persistent };
+    let view = View { monitor, persistent, urgent: Default::default() };
     let tx_actions = tx.clone();
     let view_actions = view.clone();
     std::thread::spawn(move || {
         while let Some(target) = rx_ws.blocking_recv() {
-            let WorkspaceTarget::HyprlandId(id) = target else {
-                continue;
+            let workspace = match target {
+                WorkspaceTarget::HyprlandId(id) => id.to_string(),
+                WorkspaceTarget::Relative(step) => format!("m{step:+}"),
+                _ => continue,
             };
             let _ = send_command(&format!(
                 "eval hl.dispatch(hl.dsp.focus({{ workspace = \"{}\" }}))",
-                id
+                workspace
             ));
             send_workspaces(&view_actions, &tx_actions);
         }
@@ -69,7 +73,12 @@ pub(super) fn run(
             break;
         }
 
-        if workspace_event(&line) {
+        if let Some(address) = line.trim().strip_prefix("urgent>>") {
+            if let Some(id) = workspace_of_window(address) {
+                view.urgent.lock().unwrap().insert(id);
+            }
+            send_workspaces(&view, &tx);
+        } else if workspace_event(&line) {
             send_workspaces(&view, &tx);
         }
     }
@@ -96,6 +105,12 @@ fn send_workspaces(view: &View, tx: &tokio::sync::mpsc::UnboundedSender<Vec<Work
         return;
     };
     let active = read_active_by_monitor();
+    {
+        let mut urgent = view.urgent.lock().unwrap();
+        for (_, id) in &active {
+            urgent.remove(id);
+        }
+    }
     let _ = tx.send(build_view(view, workspaces, &active));
 }
 
@@ -106,12 +121,14 @@ fn build_view(
 ) -> Vec<WorkspaceButtonData> {
     let on_bar = |m: &str| view.monitor.as_deref().is_none_or(|v| v == m);
     let is_active = |m: &str, id: i64| active.iter().any(|(am, aid)| am == m && *aid == id);
+    let urgent = view.urgent.lock().unwrap().clone();
     let mut out: Vec<WorkspaceButtonData> = workspaces
         .into_iter()
         .filter(|w| on_bar(&w.monitor))
         .map(|w| WorkspaceButtonData {
             target: WorkspaceTarget::HyprlandId(w.id),
             focused: is_active(&w.monitor, w.id),
+            urgent: urgent.contains(&w.id),
             name: w.name,
             sort_key: w.id,
         })
@@ -122,11 +139,21 @@ fn build_view(
                 target: WorkspaceTarget::HyprlandId(id),
                 name: id.to_string(),
                 focused: false,
+                urgent: false,
                 sort_key: id,
             });
         }
     }
     out
+}
+
+/// Workspace id of the window at `address` (hex, with or without 0x).
+fn workspace_of_window(address: &str) -> Option<i64> {
+    let want = format!("0x{}", address.trim_start_matches("0x"));
+    let clients: serde_json::Value = serde_json::from_str(&send_command("j/clients").ok()?).ok()?;
+    clients.as_array()?.iter().find_map(|c| {
+        (c.get("address")?.as_str()? == want).then(|| c.get("workspace")?.get("id")?.as_i64())?
+    })
 }
 
 /// (monitor name, active workspace id) for every monitor.
@@ -210,20 +237,21 @@ mod tests {
 
     #[test]
     fn build_view_filters_by_monitor_and_adds_persistent() {
-        let view = View { monitor: Some("DP-2".into()), persistent: &[1, 2, 3] };
+        let view = View { monitor: Some("DP-2".into()), persistent: &[1, 2, 3], urgent: Default::default() };
+        view.urgent.lock().unwrap().insert(1);
         let got = build_view(
             &view,
             vec![ws(1, "DP-2"), ws(4, "HDMI-A-1"), ws(7, "DP-2")],
             &[("DP-2".into(), 7), ("HDMI-A-1".into(), 4)],
         );
-        let mut ids: Vec<(i64, bool)> = got.iter().map(|w| (w.sort_key, w.focused)).collect();
+        let mut ids: Vec<(i64, bool, bool)> = got.iter().map(|w| (w.sort_key, w.focused, w.urgent)).collect();
         ids.sort();
-        assert_eq!(ids, vec![(1, false), (2, false), (3, false), (7, true)]);
+        assert_eq!(ids, vec![(1, false, true), (2, false, false), (3, false, false), (7, true, false)]);
     }
 
     #[test]
     fn build_view_without_monitor_shows_all() {
-        let view = View { monitor: None, persistent: &[] };
+        let view = View { monitor: None, persistent: &[], urgent: Default::default() };
         let got = build_view(&view, vec![ws(1, "DP-2"), ws(4, "HDMI-A-1")], &[]);
         assert_eq!(got.len(), 2);
     }

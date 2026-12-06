@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 mod modules;
 mod runtime;
+mod signals;
 
 const BAR_HEIGHT: i32 = 30;
 const INPUT_REGION_WIDTH: i32 = 10_000;
@@ -64,10 +65,9 @@ fn create_window(
     let center = Box::new(Orientation::Horizontal, 0);
     let right = Box::new(Orientation::Horizontal, 0);
 
-    // SizeGroup ensures left and right take equal width (Ultrawide support)
-    let size_group = gtk4::SizeGroup::new(gtk4::SizeGroupMode::Horizontal);
-    size_group.add_widget(&left);
-    size_group.add_widget(&right);
+    // No SizeGroup: forcing equal sides made the bar wider than a 16:9 monitor
+    // once the right side (long track titles) outgrew the left. CenterBox keeps
+    // the workspaces centred while there is room.
 
     left.set_halign(gtk4::Align::Start);
     center.set_halign(gtk4::Align::Center);
@@ -121,6 +121,7 @@ fn create_window(
         Script {
             format: "\u{f6e2} {}",
             on_click: Some("~/.config/waybar/scripts/on-click-pacman.sh"),
+            signal: Some(8),
             ..Script::new("custom-paru", "paru -Qu | wc -l", 3600)
         },
     );
@@ -133,15 +134,13 @@ fn create_window(
 
     modules::media::init(&right, "spotifast");
     modules::aqi::init(&right);
-    scripts::init(
-        &right,
-        Script::new("custom-weather", "~/.config/waybar/scripts/waybar-wttr.py", 3600),
-    );
+    modules::weather::init(&right);
     modules::ping::init(&right);
     scripts::init(
         &right,
         Script {
             on_click: Some("xdg-open https://claude.ai/settings/usage"),
+            signal: Some(13),
             ..Script::new(
                 "custom-claudebar",
                 "claudebar --tooltip-format 'Sesion: {session_pct}% ({session_reset}) {session_pace_pct}\\nSemanal: {weekly_pct}% ({weekly_reset}) {weekly_pace_pct}\\nSonnet: {sonnet_pct}% ({sonnet_reset}) {sonnet_pace_pct}\\nExtra: {extra_spent}/{extra_limit} ({extra_pct}%)'",
@@ -150,14 +149,7 @@ fn create_window(
         },
     );
     modules::pulseaudio::init(&right);
-    scripts::init(
-        &right,
-        Script {
-            markup: true,
-            on_click: Some("~/.config/waybar/scripts/vpn-status.py --toggle"),
-            ..Script::new("custom-vpn", "~/.config/waybar/scripts/vpn-status.py", 10)
-        },
-    );
+    modules::vpn::init(&right);
     modules::network::init(&right);
     modules::clock::init(&right);
 
@@ -169,6 +161,12 @@ fn create_window(
 }
 
 fn main() {
+    // Software rendering costs the same CPU here (0.87 % vs 0.81 % of a core over
+    // 10 min) and keeps Mesa, LLVM and ~15 MiB of GPU memory out of the bar.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        // SAFETY: no other thread exists yet.
+        unsafe { std::env::set_var("GSK_RENDERER", "cairo") };
+    }
     // Set the mask before GTK or Tokio can spawn threads: all threads must
     // inherit it so SIGUSR2 is consumed by sigwait instead of terminating us.
     let mut restart_signal = nix::sys::signal::SigSet::empty();

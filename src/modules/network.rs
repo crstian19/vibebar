@@ -1,9 +1,7 @@
 use gtk4::prelude::*;
-use gtk4::{Box, Button, EventControllerMotion, GestureClick, Label, Orientation, Popover};
-use std::cell::Cell;
+use gtk4::{Box, Button, Label, Orientation};
 use std::fs;
 use std::process::Command;
-use std::rc::Rc;
 use std::time::Duration;
 
 #[derive(Clone, Debug)]
@@ -29,126 +27,21 @@ pub fn init(container: &gtk4::Box) {
     btn.set_child(Some(&label));
     module_box.append(&btn);
 
-    let popover = Popover::builder()
-        .css_classes(vec![
-            "standard-popover".to_string(),
-            "network-popover".to_string(),
-        ])
-        .position(gtk4::PositionType::Top)
-        .autohide(false)
-        .has_arrow(false)
-        .build();
-    popover.set_parent(&btn);
-
-    let popover_vbox = Box::new(Orientation::Vertical, 4);
-    popover.set_child(Some(&popover_vbox));
-
-    let pop_title = Label::builder().halign(gtk4::Align::Start).build();
-    let pop_ip = Label::builder().halign(gtk4::Align::Start).build();
-    let pop_wifi = Label::builder().halign(gtk4::Align::Start).build();
-    let pop_stats = Label::builder().halign(gtk4::Align::Start).build();
-
-    pop_title.add_css_class("popover-title");
-    pop_ip.add_css_class("popover-info");
-    pop_wifi.add_css_class("popover-info");
-    pop_stats.add_css_class("popover-stats");
-
-    popover_vbox.append(&pop_title);
-    popover_vbox.append(&pop_ip);
-    popover_vbox.append(&pop_wifi);
-    popover_vbox.append(&pop_stats);
-
-    // Click gesture for nmtui
-    let click_gesture = GestureClick::new();
-    click_gesture.set_button(1); // Left click
-    click_gesture.connect_pressed(move |_, _, _, _| {
-        let _ = Command::new("footclient").arg("nmtui").spawn();
-    });
-    btn.add_controller(click_gesture);
-
-    // Hover gesture for popover. Track both widgets because GTK may emit leave
-    // on the button when the popover maps or resizes under the pointer.
-    let over_button = Rc::new(Cell::new(false));
-    let over_popover = Rc::new(Cell::new(false));
-
-    let motion_controller = EventControllerMotion::new();
-    let p_enter = popover.clone();
-    let over_button_enter = over_button.clone();
-    motion_controller.connect_enter(move |_, _, _| {
-        over_button_enter.set(true);
-        p_enter.popup();
-    });
-
-    let p_leave = popover.clone();
-    let over_button_leave = over_button.clone();
-    let over_popover_leave = over_popover.clone();
-    motion_controller.connect_leave(move |_| {
-        over_button_leave.set(false);
-        schedule_popdown(
-            p_leave.clone(),
-            over_button_leave.clone(),
-            over_popover_leave.clone(),
-        );
-    });
-    btn.add_controller(motion_controller);
-
-    let popover_motion = EventControllerMotion::new();
-    let p_popover_enter = popover.clone();
-    let over_popover_enter = over_popover.clone();
-    popover_motion.connect_enter(move |_, _, _| {
-        over_popover_enter.set(true);
-        p_popover_enter.popup();
-    });
-
-    let p_popover_leave = popover.clone();
-    let over_button_popover_leave = over_button.clone();
-    let over_popover_leave = over_popover.clone();
-    popover_motion.connect_leave(move |_| {
-        over_popover_leave.set(false);
-        schedule_popdown(
-            p_popover_leave.clone(),
-            over_button_popover_leave.clone(),
-            over_popover_leave.clone(),
-        );
-    });
-    popover.add_controller(popover_motion);
-
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, NetworkInfo)>();
 
-    let label_clone = label.clone();
-    let popover_clone = popover.clone();
-    let p_title = pop_title.clone();
-    let p_ip = pop_ip.clone();
-    let p_wifi = pop_wifi.clone();
-    let p_stats = pop_stats.clone();
-
+    let btn_clone = btn.clone();
     gtk4::glib::MainContext::default().spawn_local(async move {
         let mut last_display_text = String::new();
+        let mut last_tooltip = String::new();
         while let Some((display_text, info)) = rx.recv().await {
             if display_text != last_display_text {
-                label_clone.set_label(&display_text);
+                label.set_label(&display_text);
                 last_display_text = display_text;
             }
-
-            if popover_clone.is_visible() {
-                p_title.set_markup(&format!(
-                    "{} · {}",
-                    glib::markup_escape_text(info.ssid.as_deref().unwrap_or("Internet")),
-                    info.conn_type
-                ));
-                p_ip.set_text(&info.ip_cidr);
-                p_stats.set_text(&format!(
-                    "↓ {:>5}bps   ↑ {:>5}bps",
-                    format_speed(info.down_speed),
-                    format_speed(info.up_speed)
-                ));
-
-                if let (Some(s), Some(f)) = (info.strength, info.frequency) {
-                    p_wifi.set_visible(true);
-                    p_wifi.set_text(&format!("Strength: {}%  Freq: {}MHz", s, f));
-                } else {
-                    p_wifi.set_visible(false);
-                }
+            let tip = tooltip_text(&info);
+            if tip != last_tooltip {
+                btn_clone.set_tooltip_text(Some(&tip));
+                last_tooltip = tip;
             }
         }
     });
@@ -299,14 +192,6 @@ pub fn init(container: &gtk4::Box) {
     });
 }
 
-fn schedule_popdown(popover: Popover, over_button: Rc<Cell<bool>>, over_popover: Rc<Cell<bool>>) {
-    gtk4::glib::timeout_add_local_once(Duration::from_millis(250), move || {
-        if !over_button.get() && !over_popover.get() {
-            popover.popdown();
-        }
-    });
-}
-
 fn read_interface_bytes(iface: &str) -> Option<(u64, u64)> {
     let dev = fs::read_to_string("/proc/net/dev").ok()?;
     for line in dev.lines().skip(2) {
@@ -349,13 +234,43 @@ fn is_virtual_interface(iface: &str) -> bool {
     false
 }
 
-fn format_speed(bits: u64) -> String {
-    if bits < 1000 {
-        format!("{}", bits)
-    } else if bits < 1_000_000 {
-        format!("{:.1}K", bits as f64 / 1000.0)
+/// Waybar-style bandwidth with a decimal prefix.
+pub fn format_rate(value: f64, unit: &str) -> String {
+    let prefixes = ["", "k", "M", "G"];
+    let mut v = value;
+    let mut i = 0;
+    while v >= 1000.0 && i < prefixes.len() - 1 {
+        v /= 1000.0;
+        i += 1;
+    }
+    format!("{v:.1}{}{unit}", prefixes[i])
+}
+
+/// Tooltip in the formats of the old Waybar config.
+pub fn tooltip_text(info: &NetworkInfo) -> String {
+    if info.interface == "none" {
+        return "Disconnected".to_string();
+    }
+    let ip = info.ip_cidr.split('/').next().unwrap_or("0.0.0.0");
+    if info.conn_type == "WiFi" {
+        format!(
+            "\u{f1eb}  {} @ {}\nIP: {}\nStrength: {}%\nFreq: {}MHz\n\u{f062} {} \u{f063} {}",
+            info.interface,
+            info.ssid.as_deref().unwrap_or(""),
+            ip,
+            info.strength.unwrap_or(0),
+            info.frequency.unwrap_or(0),
+            format_rate(info.up_speed as f64, "b/s"),
+            format_rate(info.down_speed as f64, "b/s"),
+        )
     } else {
-        format!("{:.1}M", bits as f64 / 1_000_000.0)
+        format!(
+            "\u{f066} {}\nIP: {}\n\u{f062} {} \u{f063} {}",
+            info.interface,
+            ip,
+            format_rate(info.up_speed as f64 / 8.0, "B/s"),
+            format_rate(info.down_speed as f64 / 8.0, "B/s"),
+        )
     }
 }
 
@@ -429,5 +344,20 @@ mod display_tests {
         for (name, i, want) in cases {
             assert_eq!(display_text(&i), want, "{name}");
         }
+    }
+
+    #[test]
+    fn format_rate_cases() {
+        assert_eq!(format_rate(0.0, "B/s"), "0.0B/s");
+        assert_eq!(format_rate(999.0, "B/s"), "999.0B/s");
+        assert_eq!(format_rate(1500.0, "B/s"), "1.5kB/s");
+        assert_eq!(format_rate(2_500_000.0, "b/s"), "2.5Mb/s");
+    }
+
+    #[test]
+    fn tooltip_ethernet_uses_bytes() {
+        let mut i = info("enp5s0", "Ethernet", None);
+        i.down_speed = 8_000; // bits/s
+        assert_eq!(tooltip_text(&i), "\u{f066} enp5s0\nIP: 192.168.1.10\n\u{f062} 0.0B/s \u{f063} 1.0kB/s");
     }
 }

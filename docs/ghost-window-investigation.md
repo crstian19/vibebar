@@ -1,4 +1,4 @@
-# Ghost Window Investigation - vibebar-p4 / niri
+# Ghost Window Investigation - vibebar / niri
 
 ## Status
 
@@ -62,9 +62,9 @@ This means the X11 popup was not being placed in a compositor-global coordinate 
 - `_NET_WM_WINDOW_OPACITY = 0`
 - Empty SHAPE bounding/input region while hidden
 - EWMH metadata:
-  - `WM_NAME = vibebar-p4-xembed-tray`
-  - `WM_CLASS = vibebar-p4-xembed-tray\0vibebar-p4\0`
-  - `_NET_WM_NAME = vibebar-p4 XEmbed tray`
+  - `WM_NAME = vibebar-xembed-tray`
+  - `WM_CLASS = vibebar-xembed-tray\0vibebar\0`
+  - `_NET_WM_NAME = vibebar XEmbed tray`
   - `_NET_WM_WINDOW_TYPE_DOCK`
   - `_NET_WM_STATE_SKIP_TASKBAR`
   - `_NET_WM_STATE_SKIP_PAGER`
@@ -78,7 +78,7 @@ The manager must remain mapped because docked XEmbed clients expect a mapped tra
 ### Disable XEmbed Entirely
 
 ```bash
-VIBEBAR_NO_XEMBED=1 vibebar-p4
+VIBEBAR_NO_XEMBED=1 vibebar
 ```
 
 Use this to isolate SNI-only tray behavior.
@@ -86,7 +86,7 @@ Use this to isolate SNI-only tray behavior.
 ### Force Old Manager Movement
 
 ```bash
-VIBEBAR_XEMBED_MOVE_MANAGER=1 vibebar-p4
+VIBEBAR_XEMBED_MOVE_MANAGER=1 vibebar
 ```
 
 Use this only for debugging or sway-like environments. On niri it may reintroduce ghost or random-placement behavior.
@@ -94,7 +94,7 @@ Use this only for debugging or sway-like environments. On niri it may reintroduc
 ### Force Niri-Safe Mode
 
 ```bash
-VIBEBAR_XEMBED_NEVER_MOVE_MANAGER=1 vibebar-p4
+VIBEBAR_XEMBED_NEVER_MOVE_MANAGER=1 vibebar
 ```
 
 Forces no manager movement even outside niri.
@@ -123,7 +123,7 @@ niri msg focused-window
 xwininfo -root -tree
 ```
 
-Look for `vibebar-p4-xembed-tray`.
+Look for `vibebar-xembed-tray`.
 
 ### Check Tray Selection Owner
 
@@ -134,7 +134,7 @@ xprop -root _NET_SYSTEM_TRAY_S0
 ### Monitor CPU
 
 ```bash
-htop -p "$(pgrep vibebar-p4 || pgrep vibebar)"
+htop -p "$(pgrep vibebar || pgrep vibebar)"
 ```
 
 ## Files Of Interest

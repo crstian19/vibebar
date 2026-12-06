@@ -1,5 +1,5 @@
 [package]
-name = "vibebar-p4"
+name = "vibebar"
 version = "0.1.0"
 edition = "2024"
 license = "WTFPL"
@@ -21,6 +21,7 @@ pulse = { package = "libpulse-binding", version = "2.30" }
 reqwest = { version = "0.13", features = ["json", "blocking"] }
 async-trait = "0.1"
 futures-util = "0.3"
+libc = "0.2"
 nix = { version = "0.32", features = ["fs", "process", "inotify", "signal"] }
 cairo-rs = "0.22"
 mpris = "2.1"

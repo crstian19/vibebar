@@ -258,21 +258,21 @@ impl XEmbedBackend {
             win_id,
             wm_name_atom,
             AtomEnum::STRING,
-            b"vibebar-p4-xembed-tray",
+            b"vibebar-xembed-tray",
         );
         let _ = conn.change_property8(
             PropMode::REPLACE,
             win_id,
             wm_class_atom,
             AtomEnum::STRING,
-            b"vibebar-p4-xembed-tray\0vibebar-p4\0",
+            b"vibebar-xembed-tray\0vibebar\0",
         );
         let _ = conn.change_property8(
             PropMode::REPLACE,
             win_id,
             net_wm_name_atom,
             utf8_string_atom,
-            b"vibebar-p4 XEmbed tray",
+            b"vibebar XEmbed tray",
         );
         let _ = conn.change_property32(
             PropMode::REPLACE,

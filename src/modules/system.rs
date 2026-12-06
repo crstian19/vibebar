@@ -32,11 +32,17 @@ pub fn disk(container: &gtk4::Box, path: &'static str) {
             } else {
                 0.0
             };
-            ui::set_label(
-                &label,
-                &mut cache,
-                format!("\u{f1c0} {:.1}GiB {:.0}%", free / GIB, used_pct),
-            );
+            let text = format!("\u{f1c0} {:.1}GiB {:.0}%", free / GIB, used_pct);
+            if text != cache {
+                btn.set_tooltip_text(Some(&format!(
+                    "{:.1}GiB used out of {:.1}GiB on {} ({:.0}%)",
+                    (total - free) / GIB,
+                    total / GIB,
+                    path,
+                    used_pct
+                )));
+            }
+            ui::set_label(&label, &mut cache, text);
         }
     });
 }
@@ -183,6 +189,8 @@ pub fn memory(container: &gtk4::Box) {
     let mut cache = String::new();
     every(30, move || {
         if let Some(m) = MemInfo::read() {
+            let used = m.total.saturating_sub(m.available) as f64 / GIB;
+            btn.set_tooltip_text(Some(&format!("{used:.1}GiB used")));
             ui::set_label(&label, &mut cache, memory_text(&m));
         }
     });
@@ -192,7 +200,18 @@ pub fn memory(container: &gtk4::Box) {
 
 /// Busy and total jiffies from the aggregate `cpu` line of /proc/stat.
 pub fn cpu_jiffies(stat: &str) -> Option<(u64, u64)> {
-    let line = stat.lines().find(|l| l.starts_with("cpu "))?;
+    line_jiffies(stat.lines().find(|l| l.starts_with("cpu "))?)
+}
+
+/// Busy and total jiffies of every `cpuN` line, in order.
+pub fn core_jiffies(stat: &str) -> Vec<(u64, u64)> {
+    stat.lines()
+        .filter(|l| l.starts_with("cpu") && !l.starts_with("cpu "))
+        .filter_map(line_jiffies)
+        .collect()
+}
+
+fn line_jiffies(line: &str) -> Option<(u64, u64)> {
     let v: Vec<u64> = line.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
     if v.len() < 4 {
         return None;
@@ -228,15 +247,27 @@ pub fn cpu(container: &gtk4::Box) {
         .filter(|p| p.exists())
         .collect();
     let mut last = (0u64, 0u64);
+    let mut last_cores: Vec<(u64, u64)> = Vec::new();
     let mut cache = String::new();
     every(1, move || {
-        let Some((busy, total)) = std::fs::read_to_string("/proc/stat").ok().as_deref().and_then(cpu_jiffies)
-        else {
-            return;
+        let Ok(stat) = std::fs::read_to_string("/proc/stat") else { return };
+        let Some((busy, total)) = cpu_jiffies(&stat) else { return };
+        let pct = |(b, t): (u64, u64), (lb, lt): (u64, u64)| {
+            let dt = t.saturating_sub(lt);
+            if dt > 0 { b.saturating_sub(lb) as f64 * 100.0 / dt as f64 } else { 0.0 }
         };
-        let (db, dt) = (busy.saturating_sub(last.0), total.saturating_sub(last.1));
+        let usage = pct((busy, total), last);
         last = (busy, total);
-        let usage = if dt > 0 { db as f64 * 100.0 / dt as f64 } else { 0.0 };
+        let cores = core_jiffies(&stat);
+        let mut tip = format!("Total: {usage:.0}%");
+        for (i, c) in cores.iter().enumerate() {
+            let prev = last_cores.get(i).copied().unwrap_or((0, 0));
+            tip.push_str(&format!("\nCore{i}: {:.0}%", pct(*c, prev)));
+        }
+        last_cores = cores;
+        if btn.tooltip_text().as_deref() != Some(tip.as_str()) {
+            btn.set_tooltip_text(Some(&tip));
+        }
         ui::set_markup(
             &label,
             &mut cache,
@@ -292,6 +323,9 @@ pub fn temperature(container: &gtk4::Box, name: &'static str, sensor: Sensor) {
     every(10, move || {
         if let Some(milli) = read_number(&input) {
             let (text, c) = temp_text(name, milli / 1000.0, 80.0);
+            if text != cache {
+                btn.set_tooltip_text(Some(&format!("{}°C", (milli / 1000.0).round())));
+            }
             ui::set_label(&label, &mut cache, text);
             ui::swap_class(&btn, &mut class, c);
         }
@@ -345,6 +379,7 @@ mod tests {
         let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 1 1 1 1 1 1 1\n";
         assert_eq!(cpu_jiffies(stat), Some((150, 1000)));
         assert_eq!(cpu_jiffies("garbage"), None);
+        assert_eq!(core_jiffies(stat), vec![(6, 8)]);
     }
 
     #[test]
