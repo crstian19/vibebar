@@ -26,3 +26,6 @@ nix = { version = "0.32", features = ["fs", "process", "inotify", "signal"] }
 cairo-rs = "0.22"
 mpris = "2.1"
 x11rb = { version = "0.14", features = ["all-extensions"] }
+
+[dev-dependencies]
+proptest = "1"
