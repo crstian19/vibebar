@@ -98,3 +98,13 @@ pub fn swap_class(widget: &impl IsA<gtk4::Widget>, cache: &mut String, class: &s
 pub fn escape(text: &str) -> String {
     glib::markup_escape_text(text).to_string()
 }
+
+/// Cuts to `max` characters (not bytes), ending in an ellipsis like Waybar's max-length.
+pub fn truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
