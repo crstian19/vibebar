@@ -1,4 +1,5 @@
 pub mod aqi;
+pub mod claude;
 pub mod clock;
 pub mod glow;
 pub mod media;

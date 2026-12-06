@@ -160,18 +160,7 @@ fn create_window(
     modules::aqi::init(&info_pill);
     modules::weather::init(&info_pill);
     modules::ping::init(&info_pill);
-    scripts::init(
-        &info_pill,
-        Script {
-            on_click: Some("xdg-open https://claude.ai/settings/usage"),
-            signal: Some(13),
-            ..Script::new(
-                "custom-claudebar",
-                "claudebar --tooltip-format 'Sesion: {session_pct}% ({session_reset}) {session_pace_pct}\\nSemanal: {weekly_pct}% ({weekly_reset}) {weekly_pace_pct}\\nSonnet: {sonnet_pct}% ({sonnet_reset}) {sonnet_pace_pct}\\nExtra: {extra_spent}/{extra_limit} ({extra_pct}%)'",
-                300,
-            )
-        },
-    );
+    modules::claude::init(&info_pill);
     let net_pill = pill(&right);
     modules::pulseaudio::init(&net_pill);
     modules::vpn::init(&net_pill);
