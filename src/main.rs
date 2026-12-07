@@ -91,7 +91,9 @@ fn create_window(
     content.set_vexpand(true);
     column.append(&rail);
     column.append(&content);
-    window.set_child(Some(&column));
+    // Ripple on press and hand cursor over buttons, for every button in the bar.
+    let layered = modules::press::install(window.upcast_ref(), &column);
+    window.set_child(Some(&layered));
 
     // Limit input to the bar itself, even if the compositor allocates extra surface height.
     window.connect_realize(|w| {

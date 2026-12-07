@@ -7,6 +7,7 @@ pub mod mixer;
 pub mod nan;
 pub mod network;
 pub mod ping;
+pub mod press;
 pub mod pulseaudio;
 pub mod scripts;
 pub mod system;

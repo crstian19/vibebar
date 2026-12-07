@@ -100,6 +100,7 @@ pub fn init(container: &gtk4::Box) {
         .has_arrow(false)
         .build();
     popover.set_parent(&button);
+    crate::modules::press::mark_open(&popover);
     let stack = Stack::builder()
         .transition_duration(260)
         .hhomogeneous(false)

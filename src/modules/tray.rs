@@ -491,6 +491,7 @@ fn setup_button_signals(btn: &Button, id: &str, backend: &Arc<TrayBackend>) {
                 .has_arrow(false)
                 .build();
             popover.set_parent(&btn_right);
+            crate::modules::press::mark_open(&popover);
 
             let vbox = create_menu_vbox(
                 menu.submenus,
@@ -500,6 +501,12 @@ fn setup_button_signals(btn: &Button, id: &str, backend: &Arc<TrayBackend>) {
                 Some(popover.clone()),
             );
             popover.set_child(Some(&vbox));
+            // A new menu is built on every right click: drop it once closed,
+            // or each one stays parented to the button for good.
+            popover.connect_closed(|p| {
+                let p = p.clone();
+                glib::idle_add_local_once(move || p.unparent());
+            });
             popover.popup();
         }
     });
@@ -619,6 +626,10 @@ fn create_menu_vbox(
                     Some(sub_pop.clone()),
                 );
                 sub_pop.set_child(Some(&sub_vbox));
+                sub_pop.connect_closed(|p| {
+                    let p = p.clone();
+                    glib::idle_add_local_once(move || p.unparent());
+                });
                 sub_pop.popup();
             });
         } else {

@@ -253,6 +253,7 @@ impl MixerCard {
             .autohide(true)
             .build();
         popover.set_parent(parent);
+        crate::modules::press::mark_open(&popover);
         let body = gtk4::Box::new(Orientation::Vertical, 6);
         body.set_size_request(320, -1);
         popover.set_child(Some(&body));
