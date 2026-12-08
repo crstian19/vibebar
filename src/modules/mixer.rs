@@ -4,6 +4,7 @@
 //! Rows are kept and updated in place, never rebuilt while open, so a slider
 //! being dragged is not replaced under the pointer. Changes go out through
 //! `pactl`, throttled while dragging.
+use crate::modules::glow::{self, Tween};
 use gtk4::prelude::*;
 use gtk4::{Align, Label, Orientation, Popover, PositionType, Scale};
 use std::cell::{Cell, RefCell};
@@ -119,6 +120,8 @@ impl Target {
 /// How long after a drag the row ignores the server's echo of older values.
 const ECHO_GUARD: Duration = Duration::from_millis(400);
 const SEND_EVERY: Duration = Duration::from_millis(40);
+/// Slider glide for outside changes (GodGMN's meters: 300 ms, out-cubic).
+const GLIDE_MS: i64 = 300;
 
 /// Mute button, slider and percentage for one device or app.
 struct LevelRow {
@@ -129,6 +132,8 @@ struct LevelRow {
     name: Rc<RefCell<String>>,
     touched: Rc<Cell<Option<Instant>>>,
     updating: Rc<Cell<bool>>,
+    /// Glides the slider to a level changed elsewhere (volume keys, another app).
+    glide: Rc<Tween>,
 }
 
 impl LevelRow {
@@ -193,6 +198,7 @@ impl LevelRow {
             name,
             touched,
             updating,
+            glide: Tween::new(0.0, GLIDE_MS, glow::ease_out_cubic),
         }
     }
 
@@ -206,11 +212,37 @@ impl LevelRow {
         if self.touched.get().is_some_and(|t| t.elapsed() < ECHO_GUARD) {
             return;
         }
-        self.updating.set(true);
-        self.scale.set_value(volume.min(100) as f64);
-        self.updating.set(false);
+        let target = volume.min(100) as f64;
         self.pct.set_text(&format!("{volume}%"));
+        if !self.scale.is_mapped() {
+            // Hidden: no frames to animate on, just take the value.
+            self.glide.jump(target);
+            set_quietly(&self.scale, &self.updating, target);
+            return;
+        }
+        if (self.scale.value() - target).abs() < 0.5 {
+            return; // nothing to glide; do not start a frame loop for it
+        }
+        let (scale, updating, touched) = (
+            self.scale.clone(),
+            self.updating.clone(),
+            self.touched.clone(),
+        );
+        self.glide.jump(self.scale.value());
+        self.glide.set(&self.scale, target, move |v| {
+            // A drag in progress wins over the glide.
+            if touched.get().is_none_or(|t| t.elapsed() >= ECHO_GUARD) {
+                set_quietly(&scale, &updating, v);
+            }
+        });
     }
+}
+
+/// Moves the slider without sending the value back to the server.
+fn set_quietly(scale: &Scale, updating: &Cell<bool>, v: f64) {
+    updating.set(true);
+    scale.set_value(v);
+    updating.set(false);
 }
 
 fn heading(text: &str) -> Label {
@@ -253,9 +285,10 @@ impl MixerCard {
             .autohide(true)
             .build();
         popover.set_parent(parent);
+        crate::modules::press::mark_open(&popover);
         let body = gtk4::Box::new(Orientation::Vertical, 6);
         body.set_size_request(320, -1);
-        popover.set_child(Some(&body));
+        crate::modules::motion::card(&popover, &body);
 
         body.append(&heading("OUTPUT"));
         let sinks = gtk4::Box::new(Orientation::Vertical, 0);
@@ -276,7 +309,7 @@ impl MixerCard {
         let apps = gtk4::Box::new(Orientation::Vertical, 8);
         body.append(&apps);
 
-        let card = Rc::new(MixerCard {
+        Rc::new(MixerCard {
             popover,
             sinks,
             sink_key: RefCell::new(Vec::new()),
@@ -288,18 +321,7 @@ impl MixerCard {
             apps_head,
             apps,
             app_rows: RefCell::new(HashMap::new()),
-        });
-        card.rising_on_open();
-        card
-    }
-
-    fn rising_on_open(&self) {
-        // Same rise-in as the calendar card.
-        self.popover.connect_show(|p| {
-            p.remove_css_class("rising");
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.add_css_class("rising"));
-        });
+        })
     }
 
     pub fn update(&self, m: &Mixer) {
