@@ -594,7 +594,9 @@ fn create_menu_vbox(
         item_box.append(&label);
 
         if !item.submenu.is_empty() {
-            item_box.append(&Image::from_icon_name("pan-end-symbolic"));
+            let chevron = Image::from_icon_name("pan-end-symbolic");
+            chevron.add_css_class("chev");
+            item_box.append(&chevron);
         }
 
         let item_btn = Button::builder()
@@ -625,7 +627,21 @@ fn create_menu_vbox(
                     tx_sub.clone(),
                     Some(sub_pop.clone()),
                 );
-                sub_pop.set_child(Some(&sub_vbox));
+                crate::modules::motion::card(&sub_pop, &sub_vbox);
+                // The row stays lit and its chevron leans towards the open
+                // submenu (GodGMN's rotating chevrons).
+                let row = btn_sub.downgrade();
+                sub_pop.connect_show(move |_| {
+                    if let Some(r) = row.upgrade() {
+                        r.add_css_class("sub-open");
+                    }
+                });
+                let row = btn_sub.downgrade();
+                sub_pop.connect_hide(move |_| {
+                    if let Some(r) = row.upgrade() {
+                        r.remove_css_class("sub-open");
+                    }
+                });
                 sub_pop.connect_closed(|p| {
                     let p = p.clone();
                     glib::idle_add_local_once(move || p.unparent());
