@@ -110,7 +110,7 @@ impl UsageCard {
         popover.set_parent(parent);
         let body = gtk4::Box::new(Orientation::Vertical, 10);
         body.set_size_request(260, -1);
-        popover.set_child(Some(&body));
+        crate::modules::motion::card(&popover, &body);
 
         let claude = gtk4::Box::new(Orientation::Vertical, 8);
         let claude_head = heading("CLAUDE");
@@ -136,20 +136,16 @@ impl UsageCard {
         nan.set_visible(false);
         body.append(&nan);
 
+        let meters = [&five_hour, &week, &credits].map(|r| r.meter.clone());
+        popover.connect_show(move |_| meters.iter().for_each(glow::Meter::replay));
+
         let motion = gtk4::EventControllerMotion::new();
+        let hover = crate::modules::motion::HoverCard::new(&popover);
         {
-            let p = popover.clone();
-            motion.connect_enter(move |_, _, _| {
-                p.remove_css_class("rising");
-                p.popup();
-                let p = p.clone();
-                glib::idle_add_local_once(move || p.add_css_class("rising"));
-            });
+            let hover = hover.clone();
+            motion.connect_enter(move |_, _, _| hover.open());
         }
-        {
-            let p = popover.clone();
-            motion.connect_leave(move |_| p.popdown());
-        }
+        motion.connect_leave(move |_| hover.close());
         parent.add_controller(motion);
 
         Rc::new(UsageCard {

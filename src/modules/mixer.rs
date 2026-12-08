@@ -256,7 +256,7 @@ impl MixerCard {
         crate::modules::press::mark_open(&popover);
         let body = gtk4::Box::new(Orientation::Vertical, 6);
         body.set_size_request(320, -1);
-        popover.set_child(Some(&body));
+        crate::modules::motion::card(&popover, &body);
 
         body.append(&heading("OUTPUT"));
         let sinks = gtk4::Box::new(Orientation::Vertical, 0);
@@ -277,7 +277,7 @@ impl MixerCard {
         let apps = gtk4::Box::new(Orientation::Vertical, 8);
         body.append(&apps);
 
-        let card = Rc::new(MixerCard {
+        Rc::new(MixerCard {
             popover,
             sinks,
             sink_key: RefCell::new(Vec::new()),
@@ -289,18 +289,7 @@ impl MixerCard {
             apps_head,
             apps,
             app_rows: RefCell::new(HashMap::new()),
-        });
-        card.rising_on_open();
-        card
-    }
-
-    fn rising_on_open(&self) {
-        // Same rise-in as the calendar card.
-        self.popover.connect_show(|p| {
-            p.remove_css_class("rising");
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.add_css_class("rising"));
-        });
+        })
     }
 
     pub fn update(&self, m: &Mixer) {

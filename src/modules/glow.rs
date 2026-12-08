@@ -201,6 +201,16 @@ impl Meter {
         self.color.set(Some(rgb));
     }
 
+    /// Grows again from empty to its current values, as GodGMN's meters do
+    /// when their panel opens.
+    pub fn replay(&self) {
+        let (back, front) = (self.back.to.get(), self.front.to.get());
+        self.back.jump(0.0);
+        self.front.jump(0.0);
+        self.area.queue_draw();
+        self.set(back, front);
+    }
+
     pub fn set(&self, back: f64, front: f64) {
         let a = self.area.clone();
         self.back.set(&self.area, back, move |_| a.queue_draw());

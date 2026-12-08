@@ -4,6 +4,7 @@ pub mod clock;
 pub mod glow;
 pub mod media;
 pub mod mixer;
+pub mod motion;
 pub mod nan;
 pub mod network;
 pub mod ping;

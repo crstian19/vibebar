@@ -107,7 +107,7 @@ pub fn init(container: &gtk4::Box) {
         .vhomogeneous(false)
         .interpolate_size(true)
         .build();
-    popover.set_child(Some(&stack));
+    crate::modules::motion::card(&popover, &stack);
 
     let offset = Rc::new(Cell::new(0i32));
     // Show the month at `offset`, sliding from the side we move towards.
@@ -139,22 +139,16 @@ pub fn init(container: &gtk4::Box) {
     let show = Rc::new(show);
 
     let motion = EventControllerMotion::new();
+    let hover = crate::modules::motion::HoverCard::new(&popover);
     {
-        let (p, show, offset) = (popover.clone(), show.clone(), offset.clone());
+        let (hover, show, offset) = (hover.clone(), show.clone(), offset.clone());
         motion.connect_enter(move |_, _, _| {
             offset.set(0);
             show(0);
-            // Restart the rise-in animation each time it opens.
-            p.remove_css_class("rising");
-            p.popup();
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.add_css_class("rising"));
+            hover.open();
         });
     }
-    {
-        let p = popover.clone();
-        motion.connect_leave(move |_| p.popdown());
-    }
+    motion.connect_leave(move |_| hover.close());
     button.add_controller(motion);
 
     let scroll = EventControllerScroll::new(

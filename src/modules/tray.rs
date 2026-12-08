@@ -500,7 +500,7 @@ fn setup_button_signals(btn: &Button, id: &str, backend: &Arc<TrayBackend>) {
                 tx_act_right.clone(),
                 Some(popover.clone()),
             );
-            popover.set_child(Some(&vbox));
+            crate::modules::motion::card(&popover, &vbox);
             // A new menu is built on every right click: drop it once closed,
             // or each one stays parented to the button for good.
             popover.connect_closed(|p| {
