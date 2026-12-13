@@ -1,86 +1,74 @@
-use chrono::{Datelike, Local};
+use super::ui;
+use chrono::{Datelike, Local, NaiveDate};
 use gtk4::prelude::*;
-use gtk4::{Button, EventControllerMotion, Label, Popover, PositionType};
+use gtk4::{EventControllerMotion, Label, Popover, PositionType};
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
+use tokio::sync::watch;
 
-pub fn init(container: &gtk4::Box) {
-    // 1. Create a Button instead of a Label
-    let button = Button::builder()
-        .label(format!("  {}", Local::now().format("%a %d %b %H:%M")))
-        .has_frame(false) // Makes it look flat, common for status bars
-        .build();
+pub type Clock = watch::Receiver<(String, NaiveDate)>;
 
-    button.add_css_class("btn");
+fn timestamp() -> (String, NaiveDate) {
+    let now = Local::now();
+    (
+        format!("  {}", now.format("%a %d %b %H:%M")),
+        now.date_naive(),
+    )
+}
 
+pub fn start() -> Clock {
+    let (tx, rx) = watch::channel(timestamp());
+    glib::MainContext::default().spawn_local(async move {
+        while !tx.is_closed() {
+            let ms = 60_000 - Local::now().timestamp_millis().rem_euclid(60_000);
+            glib::timeout_future(Duration::from_millis(ms as u64)).await;
+            ui::publish(&tx, timestamp());
+        }
+    });
+    rx
+}
+
+pub fn init(container: &gtk4::Box, clock: &Clock) {
+    let button = ui::button("");
+    button.set_has_frame(false);
     container.append(&button);
-
-    // 2. Setup the Popover
     let popover = Popover::builder()
-        .css_classes(vec![
-            "standard-popover".to_string(),
-            "calendar-popover".to_string(),
-        ])
+        .css_classes(["standard-popover", "calendar-popover"])
         .position(PositionType::Top)
         .autohide(false)
         .has_arrow(false)
         .build();
-
-    // Set the button as the parent of the popover
     popover.set_parent(&button);
-
-    let popover_label = Label::builder()
-        .use_markup(true)
-        .label(get_calendar_markup())
-        .build();
-    popover_label.set_widget_name("popover-label");
-    popover.set_child(Some(&popover_label));
-
-    // 3. Hover logic using EventControllerMotion on the Button
-    let motion_controller = EventControllerMotion::new();
-
-    let p_enter = popover.clone();
-    motion_controller.connect_enter(move |_, _, _| {
-        p_enter.popup();
-    });
-
-    let p_leave = popover.clone();
-    motion_controller.connect_leave(move |_| {
-        p_leave.popdown();
-    });
-
-    button.add_controller(motion_controller);
-
-    // 4. Update loop
-    let p_label = popover_label.clone();
-    let b_clone = button.clone();
-    let mut last_label = String::new();
-    let mut last_markup = String::new();
-
-    glib::timeout_add_local(Duration::from_secs(30), move || {
-        let now = Local::now();
-
-        // Update the button's text (only once per minute usually)
-        let new_label = format!("  {}", now.format("%a %d %b %H:%M"));
-        if new_label != last_label {
-            b_clone.set_label(&new_label);
-            last_label = new_label;
+    let calendar = Label::new(None);
+    calendar.set_widget_name("popover-label");
+    popover.set_child(Some(&calendar));
+    let date = Rc::new(Cell::new(None));
+    let update_calendar = move |today| {
+        if date.replace(Some(today)) != Some(today) {
+            calendar.set_markup(&get_calendar_markup(today));
         }
+    };
 
-        // Update the calendar inside the popover (only once per day)
+    let motion = EventControllerMotion::new();
+    let popup = popover.clone();
+    let on_enter = update_calendar.clone();
+    motion.connect_enter(move |_, _, _| {
+        on_enter(Local::now().date_naive());
+        popup.popup();
+    });
+    let popup = popover.clone();
+    motion.connect_leave(move |_| popup.popdown());
+    button.add_controller(motion);
+    ui::bind(&button, clock, move |button, (text, date)| {
+        button.set_label(text);
         if popover.is_visible() {
-            let new_markup = get_calendar_markup();
-            if new_markup != last_markup {
-                p_label.set_markup(&new_markup);
-                last_markup = new_markup;
-            }
+            update_calendar(*date);
         }
-
-        glib::ControlFlow::Continue
     });
 }
 
-fn get_calendar_markup() -> String {
-    let now = Local::now();
+fn get_calendar_markup(now: NaiveDate) -> String {
     let year = now.year();
 
     let mut full_markup = String::from("<tt>");
@@ -90,7 +78,7 @@ fn get_calendar_markup() -> String {
 
         for col in 0..3 {
             let month = (row * 3 + col + 1) as u32;
-            let month_date = now.with_day(1).unwrap().with_month(month).unwrap();
+            let month_date = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
             let month_name = month_date.format("%B").to_string();
 
             lines[0].push_str(&format!("{:^20}  ", month_name));

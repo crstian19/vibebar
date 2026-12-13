@@ -1,6 +1,10 @@
 # Ghost Window Investigation - vibebar-p4 / niri
 
-## Status
+## Historical note
+
+Vibebar has since removed its XEmbed backend, X11 manager window and related environment variables. The current tray supports StatusNotifierItem icons and GTK menus. The investigation below describes the earlier workaround.
+
+## Status at the time of the investigation
 
 Resolved as a compatibility compromise.
 
@@ -12,7 +16,7 @@ After switching from sway to niri, vibebar could create a large or confusing "gh
 
 The issue was localized to the legacy XEmbed tray compatibility path in `src/modules/xembed.rs`.
 
-## Current Behavior
+## Behavior at the time
 
 ### SNI Tray
 

@@ -1,7 +1,6 @@
 use crate::modules::ui;
 use gtk4::prelude::*;
 use std::path::PathBuf;
-use std::time::Duration;
 
 #[derive(Clone, Debug)]
 struct BatteryInfo {
@@ -9,36 +8,25 @@ struct BatteryInfo {
     status: String,
 }
 
-pub fn init(container: &gtk4::Box) {
-    let (btn, label) = ui::label_button("󰁹 ...%");
-    btn.set_visible(false);
+pub fn init(container: &gtk4::Box, state: &tokio::sync::watch::Receiver<Option<String>>) {
+    let (btn, label) = ui::label_button("");
     container.append(&btn);
-
-    let batteries = find_batteries();
-    if batteries.is_empty() {
-        return;
-    }
-
-    let mut last_label = String::new();
-    let mut update = move || {
-        let Some(info) = read_battery_info(&batteries) else {
-            btn.set_visible(false);
-            return;
-        };
-
-        btn.set_visible(true);
-        ui::set_label(&label, &mut last_label, format_battery(&info));
-    };
-
-    update();
-
-    glib::timeout_add_local(Duration::from_secs(30), move || {
-        update();
-        glib::ControlFlow::Continue
+    ui::bind(&btn, state, move |button, text| {
+        button.set_visible(text.is_some());
+        if let Some(text) = text {
+            label.set_label(text);
+        }
     });
 }
 
-fn find_batteries() -> Vec<PathBuf> {
+pub(super) fn sample(paths: &[PathBuf]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    read_battery_info(paths).map(|info| format_battery(&info))
+}
+
+pub(super) fn find_batteries() -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
         return Vec::new();
     };

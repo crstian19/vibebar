@@ -1,151 +1,141 @@
-use super::{WorkspaceButtonData, WorkspaceTarget};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
+use super::{Commands, State, Workspace, WorkspaceTarget, icon, ui};
+use serde::Deserialize;
 use std::path::PathBuf;
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::time::{Instant, sleep_until, timeout};
 
-#[derive(Clone)]
-struct Workspace {
+#[derive(Deserialize)]
+struct HyprWorkspace {
     id: i64,
-    name: String,
+    name: Option<String>,
 }
 
 pub(super) fn is_available() -> bool {
     socket_path(".socket.sock").is_some_and(|path| path.exists())
 }
 
-pub(super) fn run(
-    mut rx_ws: tokio::sync::mpsc::UnboundedReceiver<WorkspaceTarget>,
-    tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>,
-) {
-    let tx_actions = tx.clone();
-    std::thread::spawn(move || {
-        while let Some(target) = rx_ws.blocking_recv() {
-            let WorkspaceTarget::HyprlandId(id) = target else {
-                continue;
-            };
-            let _ = send_command(&format!(
-                "eval hl.dispatch(hl.dsp.focus({{ workspace = \"{}\" }}))",
-                id
-            ));
-            send_workspaces(&tx_actions);
-        }
-    });
-
-    send_workspaces(&tx);
-
-    let Some(events_path) = socket_path(".socket2.sock") else {
-        poll_workspaces(tx);
-        return;
-    };
-
-    let stream = match UnixStream::connect(events_path) {
-        Ok(stream) => stream,
-        Err(e) => {
-            eprintln!("[workspaces] hyprland event socket failed: {}", e);
-            poll_workspaces(tx);
+pub(super) async fn run(mut commands: Commands, state: State) {
+    loop {
+        let Some(path) = socket_path(".socket2.sock") else {
             return;
+        };
+        let mut events = UnixStream::connect(path)
+            .await
+            .ok()
+            .map(|stream| BufReader::new(stream).lines());
+        refresh(&state).await;
+        // Keep a fixed deadline for the first event in a burst. Unrelated events
+        // must not postpone a refresh or a reconnect indefinitely.
+        let mut refresh_at = None;
+        let mut retry_at = Instant::now() + Duration::from_secs(2);
+        loop {
+            tokio::select! {
+                command = commands.recv() => {
+                    let Some(WorkspaceTarget::HyprlandId(id)) = command else { return };
+                    let _ = send_command(&format!("eval hl.dispatch(hl.dsp.focus({{ workspace = \"{id}\" }}))")).await;
+                }
+                event = async {
+                    match &mut events {
+                        Some(lines) => lines.next_line().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match event {
+                        Ok(Some(line)) if workspace_event(&line) => {}
+                        Ok(Some(_)) => continue,
+                        _ => {
+                            events = None;
+                            retry_at = Instant::now() + Duration::from_secs(2);
+                            continue;
+                        }
+                    }
+                }
+                _ = sleep_until(refresh_at.unwrap_or(retry_at)), if refresh_at.is_some() => {
+                    refresh(&state).await;
+                    refresh_at = None;
+                    continue;
+                }
+                _ = sleep_until(retry_at), if events.is_none() => break,
+            }
+            refresh_at.get_or_insert_with(|| Instant::now() + Duration::from_millis(12));
         }
-    };
-
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-
-    loop {
-        line.clear();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
-
-        if workspace_event(&line) {
-            send_workspaces(&tx);
-        }
-    }
-}
-
-fn poll_workspaces(tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>) {
-    loop {
-        send_workspaces(&tx);
-        std::thread::sleep(Duration::from_secs(2));
     }
 }
 
 fn workspace_event(line: &str) -> bool {
-    line.starts_with("workspace>>")
-        || line.starts_with("focusedmon>>")
-        || line.starts_with("createworkspace>>")
-        || line.starts_with("destroyworkspace>>")
-        || line.starts_with("moveworkspace>>")
-        || line.starts_with("renameworkspace>>")
+    let Some((kind, _)) = line.split_once(">>") else {
+        return false;
+    };
+    matches!(
+        kind.strip_suffix("v2").unwrap_or(kind),
+        "workspace"
+            | "focusedmon"
+            | "createworkspace"
+            | "destroyworkspace"
+            | "moveworkspace"
+            | "renameworkspace"
+    )
 }
 
-fn send_workspaces(tx: &tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>) {
-    let Some(workspaces) = read_workspaces() else {
+async fn refresh(state: &State) {
+    let Some(raw) = send_command("j/workspaces").await else {
         return;
     };
-    let active_id = read_active_workspace_id();
-
-    let ws_data = workspaces
-        .into_iter()
-        .map(|workspace| WorkspaceButtonData {
-            target: WorkspaceTarget::HyprlandId(workspace.id),
-            name: workspace.name,
-            focused: active_id == Some(workspace.id),
-            sort_key: workspace.id,
-        })
-        .collect();
-
-    let _ = tx.send(ws_data);
-}
-
-fn read_workspaces() -> Option<Vec<Workspace>> {
-    let json = send_command("j/workspaces").ok()?;
-    let val: serde_json::Value = serde_json::from_str(&json).ok()?;
-
-    Some(
-        val.as_array()?
-            .iter()
-            .filter_map(|w| {
-                let id = w.get("id")?.as_i64()?;
-                let name = w
-                    .get("name")
-                    .and_then(|name| name.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| id.to_string());
-                Some(Workspace { id, name })
+    let Ok(mut workspaces) = serde_json::from_str::<Vec<HyprWorkspace>>(&raw) else {
+        return;
+    };
+    let active = send_command("j/activeworkspace")
+        .await
+        .and_then(|raw| serde_json::from_str::<HyprWorkspace>(&raw).ok());
+    workspaces.sort_by_key(|ws| ws.id);
+    ui::publish(
+        state,
+        workspaces
+            .into_iter()
+            .map(|ws| Workspace {
+                target: WorkspaceTarget::HyprlandId(ws.id),
+                icon: icon(&ws.name.unwrap_or_else(|| ws.id.to_string())),
+                focused: active.as_ref().is_some_and(|a| a.id == ws.id),
             })
             .collect(),
-    )
+    );
 }
 
-fn read_active_workspace_id() -> Option<i64> {
-    let json = send_command("j/activeworkspace").ok()?;
-    let val: serde_json::Value = serde_json::from_str(&json).ok()?;
-    val.get("id")?.as_i64()
+async fn send_command(command: &str) -> Option<String> {
+    timeout(Duration::from_secs(2), request(command))
+        .await
+        .ok()?
 }
 
-fn send_command(command: &str) -> Result<String, String> {
-    let path = socket_path(".socket.sock").ok_or_else(|| "missing hyprland socket".to_string())?;
-    let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
-    stream
-        .write_all(command.as_bytes())
-        .map_err(|e| e.to_string())?;
-    stream.shutdown(std::net::Shutdown::Write).ok();
-
+async fn request(command: &str) -> Option<String> {
+    let mut stream = UnixStream::connect(socket_path(".socket.sock")?)
+        .await
+        .ok()?;
+    stream.write_all(command.as_bytes()).await.ok()?;
+    stream.shutdown().await.ok()?;
     let mut response = String::new();
-    stream
-        .read_to_string(&mut response)
-        .map_err(|e| e.to_string())?;
-    Ok(response)
+    stream.read_to_string(&mut response).await.ok()?;
+    Some(response)
 }
 
-fn socket_path(socket_name: &str) -> Option<PathBuf> {
-    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok()?;
-    let signature = std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?;
-    Some(
-        PathBuf::from(runtime_dir)
-            .join("hypr")
-            .join(signature)
-            .join(socket_name),
-    )
+fn socket_path(name: &str) -> Option<PathBuf> {
+    let root = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let instance = std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    Some(PathBuf::from(root).join("hypr").join(instance).join(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_refreshes_for_workspace_changes() {
+        assert!(workspace_event("workspace>>1"));
+        assert!(workspace_event("createworkspacev2>>2,term"));
+        assert!(workspace_event("focusedmonv2>>DP-1,4"));
+        assert!(!workspace_event("activewindow>>foot,term"));
+        assert!(!workspace_event("workspace"));
+    }
 }

@@ -8,22 +8,21 @@ license = "WTFPL"
 gtk4 = "0.11"
 gdk4 = "0.11"
 glib = "0.22"
-gtk4-layer-shell = "0.8"
+gtk4-layer-shell = "0.9"
 chrono = "0.4"
-tokio = { version = "1", features = ["full"] }
-futures = "0.3"
-niri-ipc = "26.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "sync", "time", "net", "io-util"] }
+futures-util = "0.3"
+async-io = "2"
 swayipc-async = "3.0.0"
 
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sysinfo = "0.40"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 system-tray = "0.8"
 pulse = { package = "libpulse-binding", version = "2.30" }
-reqwest = { version = "0.13", features = ["json", "blocking"] }
-async-trait = "0.1"
-futures-util = "0.3"
-nix = { version = "0.32", features = ["fs", "process", "inotify", "signal"] }
+reqwest = { version = "0.13", features = ["json"] }
+nix = { version = "0.32", features = ["fs", "process", "inotify", "signal", "net"] }
 cairo-rs = "0.22"
-mpris = "2.1"
-x11rb = { version = "0.14", features = ["all-extensions"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

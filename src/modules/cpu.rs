@@ -1,88 +1,78 @@
-use crate::modules::ui;
-use gtk4::prelude::*;
-use std::path::PathBuf;
-use std::process::Command;
-use std::time::Duration;
-use sysinfo::System;
+use super::stats::Sensor;
+use std::fmt::Write;
+use sysinfo::{CpuRefreshKind, System};
 
-fn find_cpu_hwmon() -> Option<PathBuf> {
-    let hwmon_dir = PathBuf::from("/sys/class/hwmon");
-    let entries = std::fs::read_dir(hwmon_dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
+#[derive(Default)]
+pub(super) struct Cpu {
+    frequencies: Option<Vec<Sensor>>,
+    temperature: Option<Sensor>,
+}
+
+impl Cpu {
+    pub fn sample(&mut self, sys: &mut System, rediscover: bool) -> String {
+        let frequency = self.frequencies.as_ref().and_then(|files| {
+            files
+                .iter()
+                .try_fold(0, |max, file| Some(max.max(file.read::<u64>()? / 1000)))
+        });
+        let refresh = CpuRefreshKind::nothing().with_usage();
+        let max_freq = match frequency {
+            Some(mhz) => {
+                sys.refresh_cpu_specifics(refresh);
+                mhz
+            }
+            None => {
+                // sysinfo handles machines with missing or partial cpufreq support.
+                sys.refresh_cpu_specifics(refresh.with_frequency());
+                self.frequencies = None;
+                if rediscover && !sys.cpus().is_empty() {
+                    self.frequencies = (0..sys.cpus().len())
+                        .map(|i| {
+                            Sensor::open(format!(
+                                "/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq"
+                            ))
+                        })
+                        .collect();
+                }
+                sys.cpus().iter().map(|c| c.frequency()).max().unwrap_or(0)
+            }
+        };
+        if rediscover && self.temperature.is_none() {
+            self.temperature = find_temperature();
         }
-        let name = std::fs::read_to_string(path.join("name")).ok()?;
-        let cpu_sensors = ["k10temp", "coretemp", "zenpower", "k8temp", "fam15h_power"];
-        if cpu_sensors.contains(&name.trim()) && path.join("temp1_input").exists() {
-            return Some(path);
+        let temp = self.temperature.as_ref().and_then(Sensor::read::<f64>);
+        if temp.is_none() {
+            self.temperature = None;
+        }
+        label(sys, max_freq, temp.unwrap_or_default())
+    }
+}
+
+fn find_temperature() -> Option<Sensor> {
+    let names = ["k10temp", "coretemp", "zenpower", "k8temp", "fam15h_power"];
+    for entry in std::fs::read_dir("/sys/class/hwmon").ok()?.flatten() {
+        let path = entry.path();
+        let Ok(name) = std::fs::read_to_string(path.join("name")) else {
+            continue;
+        };
+        let input = path.join("temp1_input");
+        if names.contains(&name.trim())
+            && let Some(file) = Sensor::open(input)
+        {
+            return Some(file);
         }
     }
     None
 }
 
-pub fn init(container: &gtk4::Box) {
-    let Ok(mut sys) = System::new() else {
-        return;
-    };
-
-    let btn = ui::empty_button();
-    container.append(&btn);
-
-    btn.connect_clicked(|_| {
-        let _ = Command::new("footclient").arg("-e").arg("btop").spawn();
-    });
-    let mut last_label = String::new();
-
-    let cpu_hwmon = find_cpu_hwmon();
-
-    let mut update = move || {
-        sys.refresh_cpu_usage();
-        sys.refresh_cpu_specifics(sysinfo::CpuRefreshKind::nothing().with_frequency());
-
-        // CPU Frequency (max)
-        let max_freq = sys.cpus().iter().map(|c| c.frequency()).max().unwrap_or(0);
-        let ghz = max_freq as f64 / 1000.0;
-
-        // Temperature (Direct sysfs read via auto-detected hwmon)
-        let temp = cpu_hwmon
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p.join("temp1_input")).ok())
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .map(|t| t / 1000.0)
-            .unwrap_or(0.0);
-
-        // Unicode bars for each core
-        let bars: String = sys
-            .cpus()
-            .iter()
-            .map(|cpu| {
-                let usage = cpu.usage();
-                match usage {
-                    u if u < 12.5 => " ",
-                    u if u < 25.0 => "▂",
-                    u if u < 37.5 => "▃",
-                    u if u < 50.0 => "▄",
-                    u if u < 62.5 => "▅",
-                    u if u < 75.0 => "▆",
-                    u if u < 87.5 => "▇",
-                    _ => "█",
-                }
-            })
-            .collect();
-
-        ui::set_button_label(
-            &btn,
-            &mut last_label,
-            format!("  {:.1}GHz {:.0}°C {}", ghz, temp, bars),
-        );
-    };
-
-    update();
-
-    glib::timeout_add_local(Duration::from_secs(2), move || {
-        update();
-        glib::ControlFlow::Continue
-    });
+fn label(sys: &System, max_freq: u64, millidegrees: f64) -> String {
+    let ghz = max_freq as f64 / 1000.0;
+    let temp = millidegrees / 1000.0;
+    let mut label = String::with_capacity(32 + sys.cpus().len() * 3);
+    write!(label, "  {ghz:.1}GHz {temp:.0}°C ").unwrap();
+    const BARS: [char; 8] = [' ', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    for cpu in sys.cpus() {
+        label.push(BARS[((cpu.usage() / 12.5) as usize).min(7)]);
+    }
+    label
 }

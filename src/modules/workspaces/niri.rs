@@ -1,152 +1,128 @@
-use super::{WorkspaceButtonData, WorkspaceTarget};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use super::{Commands, State, Workspace, WorkspaceTarget, focus, icon, ui};
+use serde::Deserialize;
+use std::io;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
 
-struct WorkspaceState {
-    workspaces: Vec<(u64, String, bool, u8)>, // (id, display_name, is_focused, idx)
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Event {
+    workspaces_changed: Option<Changed>,
+    workspace_activated: Option<Activated>,
 }
 
-impl WorkspaceState {
-    fn from_json(val: serde_json::Value) -> Self {
-        let workspaces = val
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|w| {
-                let id = w.get("id")?.as_u64()?;
-                let idx = w.get("idx").and_then(|i| i.as_u64()).unwrap_or(id) as u8;
-                let name = w
-                    .get("name")
-                    .and_then(|n| n.as_str().map(String::from))
-                    .unwrap_or_else(|| idx.to_string());
-                let focused = w
-                    .get("is_focused")
-                    .and_then(|f| f.as_bool())
-                    .unwrap_or(false);
-                Some((id, name, focused, idx))
-            })
-            .collect();
-        Self { workspaces }
-    }
+#[derive(Deserialize)]
+struct Changed {
+    workspaces: Vec<NiriWorkspace>,
+}
 
-    fn handle_workspace_activated(&mut self, id: u64, focused: bool) {
-        for (ws_id, _, is_focused, _) in &mut self.workspaces {
-            if *ws_id == id {
-                *is_focused = focused;
-            } else if focused {
-                *is_focused = false;
-            }
-        }
-    }
+#[derive(Deserialize)]
+struct NiriWorkspace {
+    id: u64,
+    idx: u64,
+    name: Option<String>,
+    is_focused: bool,
+}
 
-    fn to_ui_data(&self) -> Vec<WorkspaceButtonData> {
-        self.workspaces
-            .iter()
-            .map(|(id, name, focused, idx)| WorkspaceButtonData {
-                target: WorkspaceTarget::NiriId(*id),
-                name: name.clone(),
-                focused: *focused,
-                sort_key: *idx as i64,
-            })
-            .collect()
+#[derive(Deserialize)]
+struct Activated {
+    id: u64,
+    focused: bool,
+}
+
+pub(super) async fn connect_socket() -> Option<UnixStream> {
+    UnixStream::connect(std::env::var_os("NIRI_SOCKET")?)
+        .await
+        .ok()
+}
+
+pub(super) async fn run(socket: UnixStream, commands: Commands, state: State) -> io::Result<()> {
+    tokio::select! {
+        result = read_events(socket, state) => result,
+        _ = handle_commands(commands) => Ok(()),
     }
 }
 
-pub(super) fn connect_socket() -> Result<UnixStream, String> {
-    let path = std::env::var("NIRI_SOCKET").map_err(|e| e.to_string())?;
-    UnixStream::connect(&path).map_err(|e| e.to_string())
-}
-
-pub(super) fn run(
-    socket: UnixStream,
-    mut rx_ws: tokio::sync::mpsc::UnboundedReceiver<WorkspaceTarget>,
-    tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>,
-) {
-    let action_socket = match connect_socket() {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("[workspaces] niri action socket failed: {}", e);
-            return;
-        }
-    };
-
-    let mut action_stream = action_socket;
-    std::thread::spawn(move || {
-        while let Some(target) = rx_ws.blocking_recv() {
-            let WorkspaceTarget::NiriId(ws_id) = target else {
-                continue;
-            };
-            let action = serde_json::json!({
-                "Action": {
-                    "FocusWorkspace": {
-                        "reference": { "Id": ws_id }
-                    }
-                }
-            });
-            let _ = send_request(&mut action_stream, &action.to_string());
-        }
-    });
-
-    let event_result = send_request(
-        &mut socket.try_clone().unwrap(),
-        &serde_json::json!("EventStream").to_string(),
-    );
-
-    match event_result {
-        Ok(resp) => eprintln!("[workspaces] niri EventStream response: {:?}", resp),
-        Err(e) => {
-            eprintln!("[workspaces] niri EventStream failed: {}", e);
-            return;
-        }
-    }
-
-    let _ = socket.shutdown(std::net::Shutdown::Write);
-    let mut reader = BufReader::new(socket);
+async fn read_events(socket: UnixStream, state: State) -> io::Result<()> {
+    let mut events = BufReader::new(socket);
+    events.get_mut().write_all(b"\"EventStream\"\n").await?;
+    events.get_mut().shutdown().await?;
+    // Keep the same buffered reader for the handshake and initial workspace snapshot.
     let mut line = String::new();
-    let mut state = WorkspaceState {
-        workspaces: Vec::new(),
-    };
-
-    loop {
+    while events.read_line(&mut line).await? != 0 {
+        apply_event(&state, &line);
         line.clear();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
-        let event: serde_json::Value = match serde_json::from_str(&line) {
-            Ok(e) => e,
-            Err(e) => {
-                eprintln!("[workspaces] niri parse error: {}", e);
-                continue;
-            }
-        };
+    }
+    Ok(())
+}
 
-        if let Some(ws) = event.get("WorkspacesChanged") {
-            state = WorkspaceState::from_json(ws["workspaces"].clone());
-            let _ = tx.send(state.to_ui_data());
-        } else if let Some(activated) = event.get("WorkspaceActivated") {
-            if let (Some(id), Some(focused)) = (
-                activated.get("id").and_then(|v| v.as_u64()),
-                activated.get("focused").and_then(|v| v.as_bool()),
-            ) {
-                state.handle_workspace_activated(id, focused);
-                let _ = tx.send(state.to_ui_data());
-            }
-        } else if event.get("WorkspaceUrgencyChanged").is_some()
-            || event.get("WindowsChanged").is_some()
-        {
-            let _ = tx.send(state.to_ui_data());
+async fn handle_commands(mut commands: Commands) {
+    let mut connection = None;
+    while let Some(WorkspaceTarget::NiriId(id)) = commands.recv().await {
+        if connection.is_none() {
+            connection = connect_socket().await.map(BufReader::new);
+        }
+        let Some(stream) = &mut connection else {
+            continue;
+        };
+        let request = async {
+            let action =
+                serde_json::json!({"Action": {"FocusWorkspace": {"reference": {"Id": id}}}});
+            stream
+                .get_mut()
+                .write_all(format!("{action}\n").as_bytes())
+                .await?;
+            stream.read_line(&mut String::new()).await
+        };
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(2), request).await,
+            Ok(Ok(1..))
+        ) {
+            connection = None;
         }
     }
 }
 
-fn send_request(stream: &mut UnixStream, request: &str) -> Result<serde_json::Value, String> {
-    stream
-        .write_all(format!("{}\n", request).as_bytes())
-        .map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
+fn apply_event(state: &State, line: &str) {
+    // Serde skips unrelated window and urgency payloads without allocating a JSON tree.
+    let Ok(event) = serde_json::from_str::<Event>(line) else {
+        return;
+    };
+    if let Some(mut changed) = event.workspaces_changed {
+        changed.workspaces.sort_by_key(|ws| ws.idx);
+        ui::publish(
+            state,
+            changed
+                .workspaces
+                .into_iter()
+                .map(|ws| Workspace {
+                    target: WorkspaceTarget::NiriId(ws.id),
+                    icon: icon(&ws.name.unwrap_or_else(|| ws.idx.to_string())),
+                    focused: ws.is_focused,
+                })
+                .collect(),
+        );
+    } else if let Some(ws) = event.workspace_activated {
+        focus(state, &WorkspaceTarget::NiriId(ws.id), ws.focused);
+    }
+}
 
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-    let mut line = String::new();
-    reader.read_line(&mut line).map_err(|e| e.to_string())?;
-    serde_json::from_str(&line).map_err(|e| e.to_string())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_snapshots_and_ignores_window_only_changes() {
+        let (state, mut view) = tokio::sync::watch::channel(Vec::new());
+        apply_event(
+            &state,
+            r#"{"WorkspacesChanged":{"workspaces":[{"id":81,"idx":2,"name":null,"is_focused":true},{"id":90,"idx":1,"name":"4","is_focused":false}]}}"#,
+        );
+        assert_eq!(view.borrow_and_update()[0].icon, icon("4"));
+        apply_event(&state, r#"{"WindowsChanged":{"windows":[{}]}}"#);
+        assert!(!view.has_changed().unwrap());
+        apply_event(&state, r#"{"WorkspaceActivated":{"id":90,"focused":true}}"#);
+        assert!(view.borrow()[0].focused);
+        assert!(!view.borrow()[1].focused);
+    }
 }

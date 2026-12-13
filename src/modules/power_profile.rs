@@ -1,106 +1,141 @@
-use crate::modules::ui;
-use gtk4::prelude::*;
-use std::process::Command;
-use std::time::Duration;
+use super::ui;
+use gtk4::{gio, prelude::*};
+use tokio::sync::watch;
 
-const FALLBACK_PROFILES: [&str; 3] = ["power-saver", "balanced", "performance"];
+const SERVICES: [(&str, &str); 2] = [
+    (
+        "org.freedesktop.UPower.PowerProfiles",
+        "/org/freedesktop/UPower/PowerProfiles",
+    ),
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+];
 
-pub fn init(container: &gtk4::Box) {
-    let btn = ui::button("󰓅 ...");
-    btn.set_visible(false);
-    container.append(&btn);
+#[derive(PartialEq)]
+pub struct Profile {
+    proxy: gio::DBusProxy,
+    label: &'static str,
+    next: String,
+}
 
-    if read_profile().is_none() {
-        return;
-    }
+type Profiles = watch::Receiver<Option<Profile>>;
 
-    btn.connect_clicked(|_| {
-        if let Some(current) = read_profile() {
-            let profiles = read_profiles();
-            let next = next_profile(&current, &profiles);
-            let _ = Command::new("powerprofilesctl")
-                .arg("set")
-                .arg(next)
-                .spawn();
+pub fn start() -> Profiles {
+    let (tx, rx) = watch::channel(None);
+    glib::MainContext::default().spawn_local(async move {
+        let mut proxies = Vec::new();
+        let (wake, mut changes) = watch::channel(());
+        for (service, path) in SERVICES {
+            let Ok(proxy) = gio::DBusProxy::for_bus_future(
+                gio::BusType::System,
+                gio::DBusProxyFlags::DO_NOT_AUTO_START
+                    | gio::DBusProxyFlags::GET_INVALIDATED_PROPERTIES,
+                None,
+                service,
+                path,
+                service,
+            )
+            .await
+            else {
+                continue;
+            };
+            let signal = wake.clone();
+            proxy.connect_g_properties_changed(move |_, _, _| {
+                signal.send_replace(());
+            });
+            let signal = wake.clone();
+            proxy.connect_g_name_owner_notify(move |_| {
+                signal.send_replace(());
+            });
+            proxies.push(proxy);
+        }
+        loop {
+            ui::publish(&tx, proxies.iter().find_map(profile));
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = changes.changed() => {}
+            }
         }
     });
+    rx
+}
 
-    let mut last_label = String::new();
-    let mut update = move || {
-        let Some(profile) = read_profile() else {
-            btn.set_visible(false);
+fn profile(proxy: &gio::DBusProxy) -> Option<Profile> {
+    proxy.name_owner()?;
+    let active = proxy.cached_property("ActiveProfile")?.get::<String>()?;
+    let profiles = proxy.cached_property("Profiles")?;
+    let names = profiles
+        .iter()
+        .filter_map(|item| {
+            glib::VariantDict::new(Some(&item))
+                .lookup::<String>("Profile")
+                .ok()
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    let next = next_profile(&active, &names)?;
+    let label = match active.as_str() {
+        "power-saver" => "󰌪  save",
+        "performance" => "󰓅  perf",
+        _ => "󰾅  bal",
+    };
+    Some(Profile {
+        proxy: proxy.clone(),
+        label,
+        next: next.to_owned(),
+    })
+}
+
+fn next_profile<'a>(active: &str, names: &'a [String]) -> Option<&'a str> {
+    let index = names
+        .iter()
+        .position(|name| name == active)
+        .map_or(0, |index| (index + 1) % names.len());
+    names.get(index).map(String::as_str)
+}
+
+pub fn init(container: &gtk4::Box, state: &Profiles) {
+    let button = ui::empty_button();
+    container.append(&button);
+    ui::bind(&button, state, |button, profile| {
+        button.set_visible(profile.is_some());
+        if let Some(profile) = profile {
+            button.set_label(profile.label);
+        }
+    });
+    let state = state.clone();
+    button.connect_clicked(move |_| {
+        let current = state.borrow();
+        let Some(profile) = current.as_ref() else {
             return;
         };
-
-        btn.set_visible(true);
-        ui::set_button_label(&btn, &mut last_label, format_profile(&profile));
-    };
-
-    update();
-
-    glib::timeout_add_local(Duration::from_secs(10), move || {
-        update();
-        glib::ControlFlow::Continue
+        let args = (
+            profile.proxy.interface_name().as_str(),
+            "ActiveProfile",
+            profile.next.to_variant(),
+        )
+            .to_variant();
+        let call = profile.proxy.call_future(
+            "org.freedesktop.DBus.Properties.Set",
+            Some(&args),
+            gio::DBusCallFlags::NO_AUTO_START,
+            5000,
+        );
+        glib::MainContext::default().spawn_local(async move {
+            if let Err(error) = call.await {
+                eprintln!("[power] profile change failed: {error}");
+            }
+        });
     });
 }
 
-fn read_profile() -> Option<String> {
-    let output = Command::new("powerprofilesctl").arg("get").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-
-    let profile = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if profile.is_empty() {
-        None
-    } else {
-        Some(profile)
-    }
-}
-
-fn read_profiles() -> Vec<String> {
-    let output = Command::new("powerprofilesctl").arg("list").output().ok();
-    let Some(output) = output.filter(|output| output.status.success()) else {
-        return FALLBACK_PROFILES
-            .iter()
-            .map(|profile| profile.to_string())
-            .collect();
-    };
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let profiles: Vec<String> = stdout
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim().trim_start_matches('*').trim();
-            line.strip_suffix(':').map(str::to_string)
-        })
-        .collect();
-
-    if profiles.is_empty() {
-        FALLBACK_PROFILES
-            .iter()
-            .map(|profile| profile.to_string())
-            .collect()
-    } else {
-        profiles
-    }
-}
-
-fn next_profile<'a>(current: &str, profiles: &'a [String]) -> &'a str {
-    match profiles.iter().position(|profile| profile == current) {
-        Some(index) => &profiles[(index + 1) % profiles.len()],
-        None => profiles
-            .iter()
-            .find(|profile| profile.as_str() == "balanced")
-            .map(String::as_str)
-            .unwrap_or("balanced"),
-    }
-}
-
-fn format_profile(profile: &str) -> String {
-    match profile {
-        "power-saver" => "󰌪  save".to_string(),
-        "performance" => "󰓅  perf".to_string(),
-        _ => "󰾅  bal".to_string(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cycles_only_advertised_profiles() {
+        let names = ["power-saver".to_string(), "balanced".to_string()];
+        assert_eq!(next_profile("balanced", &names), Some("power-saver"));
+        assert_eq!(next_profile("power-saver", &names), Some("balanced"));
+        assert_eq!(next_profile("balanced", &[]), None);
     }
 }

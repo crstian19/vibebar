@@ -6,16 +6,17 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use tokio::sync::watch;
 
-pub fn init(container: &gtk4::Box) {
+pub fn init(container: &gtk4::Box, state: &watch::Receiver<Option<u32>>) {
     let (btn, label) = ui::label_button("󰃠 ...%");
-    btn.set_visible(false);
     container.append(&btn);
-
-    let Some(device) = find_backlight_device() else {
-        return;
-    };
-
+    ui::bind(&btn, state, move |button, percent| {
+        button.set_visible(percent.is_some());
+        if let Some(percent) = percent {
+            label.set_label(&format!("󰃠  {percent}%"));
+        }
+    });
     let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     let scroll_accum = Rc::new(RefCell::new(0.0));
     let scroll_accum_clone = scroll_accum.clone();
@@ -37,79 +38,51 @@ pub fn init(container: &gtk4::Box) {
         glib::Propagation::Stop
     });
     btn.add_controller(scroll);
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u32>();
-
-    let mut last_label = String::new();
-    let b = btn.clone();
-    let label_clone = label.clone();
-    gtk4::glib::MainContext::default().spawn_local(async move {
-        while let Some(percent) = rx.recv().await {
-            b.set_visible(true);
-            ui::set_label(&label_clone, &mut last_label, format!("󰃠  {}%", percent));
-        }
-    });
-
-    // Initial read so the bar shows a value before the first inotify event.
-    if let Some(percent) = read_brightness_percent(&device) {
-        btn.set_visible(true);
-        let _ = tx.send(percent);
-    }
-
-    // Reactive updates: watch the sysfs brightness file with inotify and
-    // refresh the label only when it changes. Falls back to polling if the
-    // kernel/driver does not support inotify on this attribute.
-    let device_watcher = device.clone();
-    let tx_watcher = tx.clone();
-    std::thread::spawn(move || watch_brightness(&device_watcher, tx_watcher));
 }
 
-fn watch_brightness(device: &Path, tx: tokio::sync::mpsc::UnboundedSender<u32>) {
-    let brightness_path = device.join("brightness");
-
-    // Reactive path: watch the sysfs brightness attribute for changes.
-    // Drivers call sysfs_notify() on writes, so this fires for hardware-key,
-    // brightnessctl, and direct-sysfs changes alike.
-    let inotify = Inotify::init(InitFlags::empty()).and_then(|inotify| {
-        inotify
-            .add_watch(&brightness_path, AddWatchFlags::IN_MODIFY)
-            .map(|_| inotify)
+pub fn start() -> watch::Receiver<Option<u32>> {
+    let (tx, rx) = watch::channel(None);
+    let Some(device) = find_backlight_device() else {
+        return rx;
+    };
+    crate::runtime::handle().spawn(async move {
+        let path = device.join("brightness");
+        let Some(max) = read_u64(&device.join("max_brightness")).filter(|m| *m > 0) else { return };
+        let update = || {
+            let percent = read_u64(&path).map(|v| (v as f64 * 100.0 / max as f64).round() as u32);
+            ui::publish(&tx, percent);
+        };
+        let watcher = inotify(&path);
+        update();
+        if let Ok(watcher) = watcher {
+            loop {
+                tokio::select! {
+                    _ = tx.closed() => return,
+                    result = watcher.read_with(|w| w.read_events().map_err(std::io::Error::from)) => {
+                        let Ok(events) = result else { break };
+                        if events.iter().any(|e| e.mask.contains(AddWatchFlags::IN_IGNORED)) { break }
+                        update();
+                    }
+                }
+            }
+        }
+        // Some backlight drivers do not expose a watchable brightness attribute.
+        while !tx.is_closed() {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            update();
+        }
     });
+    rx
+}
 
-    match inotify {
-        Ok(inotify) => loop {
-            // Blocks until the brightness attribute is modified.
-            if inotify.read_events().is_err() {
-                break;
-            }
-            if let Some(percent) = read_brightness_percent(device) {
-                let _ = tx.send(percent);
-            }
-        },
-        Err(_) => loop {
-            std::thread::sleep(Duration::from_secs(5));
-            if let Some(percent) = read_brightness_percent(device) {
-                let _ = tx.send(percent);
-            }
-        },
-    }
+fn inotify(path: &Path) -> std::io::Result<async_io::Async<Inotify>> {
+    let watcher = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)?;
+    watcher.add_watch(path, AddWatchFlags::IN_MODIFY)?;
+    async_io::Async::new_nonblocking(watcher)
 }
 
 fn adjust_brightness(value: &str) {
-    let _ = std::process::Command::new("brightnessctl")
-        .arg("set")
-        .arg(value)
-        .spawn();
-}
-
-fn read_brightness_percent(device: &Path) -> Option<u32> {
-    let current = read_u64(device.join("brightness"))?;
-    let max = read_u64(device.join("max_brightness"))?;
-    if max == 0 {
-        return None;
-    }
-
-    Some(((current as f64 / max as f64) * 100.0).round() as u32)
+    ui::launch("brightnessctl", &["set", value]);
 }
 
 fn find_backlight_device() -> Option<PathBuf> {
@@ -120,7 +93,7 @@ fn find_backlight_device() -> Option<PathBuf> {
         .next()
 }
 
-fn read_u64(path: PathBuf) -> Option<u64> {
+fn read_u64(path: &Path) -> Option<u64> {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())

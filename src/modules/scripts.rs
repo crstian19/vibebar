@@ -5,71 +5,69 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::Command;
 
-pub fn init(
-    container: &gtk4::Box,
-    command: &str,
-    interval_secs: u64,
-    prefix: &str,
-    click_command: Option<&str>,
-) {
-    let button = ui::button(&format!("{} ...", prefix));
-    container.append(&button);
+pub struct Script {
+    label: tokio::sync::watch::Receiver<String>,
+    click: Option<String>,
+    refresh: Arc<tokio::sync::Notify>,
+}
 
+pub fn start(
+    command: &'static str,
+    interval_secs: u64,
+    prefix: &'static str,
+    click_command: Option<&str>,
+) -> Script {
+    let (tx, label) = tokio::sync::watch::channel(format!("{prefix} ..."));
     let refresh = Arc::new(tokio::sync::Notify::new());
-    if let Some(click_command) = click_command {
-        let click_command = click_command.to_string();
-        let refresh = refresh.clone();
+    let trigger = refresh.clone();
+    runtime::handle().spawn(async move {
+        loop {
+            if let Some(text) = run_command(command).await {
+                let text = if prefix.is_empty() {
+                    text
+                } else {
+                    format!("{prefix} {text}")
+                };
+                ui::publish(&tx, text);
+            }
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {},
+                _ = trigger.notified() => {},
+            }
+        }
+    });
+    Script {
+        label,
+        click: click_command.map(str::to_owned),
+        refresh,
+    }
+}
+
+pub fn init(container: &gtk4::Box, script: &Script) {
+    let button = ui::empty_button();
+    container.append(&button);
+    ui::bind(&button, &script.label, |button, text| {
+        button.set_label(text)
+    });
+    if let Some(command) = script.click.clone() {
+        let trigger = script.refresh.clone();
         button.connect_clicked(move |_| {
-            let command = click_command.clone();
-            let refresh = refresh.clone();
+            let command = command.clone();
+            let trigger = trigger.clone();
             runtime::handle().spawn(async move {
                 match spawn_command(&command) {
                     Ok(mut child) => {
                         if let Err(error) = child.wait().await {
                             eprintln!("[scripts] click command failed: {error}");
                         }
-                        refresh.notify_one();
+                        trigger.notify_one();
                     }
                     Err(error) => eprintln!("[scripts] could not launch {command}: {error}"),
                 }
             });
         });
     }
-
-    let cmd_own = command.to_string();
-    let prefix_own = prefix.to_string();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-
-    let b = button.clone();
-    gtk4::glib::MainContext::default().spawn_local(async move {
-        let mut last_label = String::new();
-        while let Some(out) = rx.recv().await {
-            let text = if prefix_own.is_empty() {
-                out.trim().to_string()
-            } else {
-                format!("{} {}", prefix_own, out.trim())
-            };
-            ui::set_button_label(&b, &mut last_label, text);
-        }
-    });
-
-    // Background Worker: runs commands on the shared runtime.
-    runtime::handle().spawn(async move {
-        let mut last_label = String::new();
-        loop {
-            if let Some(display_text) = run_command(&cmd_own).await
-                && display_text != last_label
-            {
-                let _ = tx.send(display_text.clone());
-                last_label = display_text;
-            }
-
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {},
-                _ = refresh.notified() => {},
-            }
-        }
-    });
 }
 
 async fn run_command(command: &str) -> Option<String> {

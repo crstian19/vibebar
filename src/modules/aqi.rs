@@ -1,6 +1,5 @@
 use crate::modules::ui;
 use crate::runtime;
-use gtk4::glib;
 use gtk4::prelude::*;
 use serde::Deserialize;
 use std::time::Duration;
@@ -77,31 +76,23 @@ async fn fetch_aqi(client: &reqwest::Client) -> String {
     " Error".to_string()
 }
 
-pub fn init(container: &gtk4::Box) {
-    let (button, label) = ui::label_button(" ...");
-    container.append(&button);
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-
-    // UI Listener: Receives updates from the background thread
-    let label = label.clone();
-    glib::MainContext::default().spawn_local(async move {
-        let mut last_label = String::new();
-        while let Some(text) = rx.recv().await {
-            ui::set_label(&label, &mut last_label, text);
-        }
-    });
-
-    // Background Worker: Handles networking and timing on the shared runtime.
-    // A single reqwest::Client is reused across fetches for connection pooling.
-    let client = reqwest::Client::new();
+pub fn start() -> tokio::sync::watch::Receiver<String> {
+    let (tx, rx) = tokio::sync::watch::channel(" ...".to_string());
     runtime::handle().spawn(async move {
+        let client = reqwest::Client::new();
         loop {
-            let display_text = fetch_aqi(&client).await;
-            let _ = tx.send(display_text);
-
-            // Sleep for the interval
-            tokio::time::sleep(Duration::from_secs(UPDATE_INTERVAL_MINS * 60)).await;
+            ui::publish(&tx, fetch_aqi(&client).await);
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = tokio::time::sleep(Duration::from_secs(UPDATE_INTERVAL_MINS * 60)) => {}
+            }
         }
     });
+    rx
+}
+
+pub fn init(container: &gtk4::Box, state: &tokio::sync::watch::Receiver<String>) {
+    let (button, label) = ui::label_button("");
+    container.append(&button);
+    ui::bind(&label, state, |label, text| label.set_label(text));
 }

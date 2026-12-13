@@ -120,12 +120,3 @@ popover.network-popover contents {
     margin: 6px 8px;
     min-height: 1px;
 }
-
-/* --- Module Specifics --- */
-#tray .btn.xembed {
-    padding: 0 12px;
-}
-
-#tray .btn.xembed image {
-    margin: 0;
-}

@@ -2,7 +2,7 @@ use gtk4::gio::ApplicationFlags;
 use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow, Box, Orientation};
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
-use std::sync::Arc;
+use std::cell::OnceCell;
 
 mod modules;
 mod runtime;
@@ -10,11 +10,7 @@ mod runtime;
 const BAR_HEIGHT: i32 = 24;
 const INPUT_REGION_WIDTH: i32 = 10_000;
 
-fn create_window(
-    app: &Application,
-    monitor: &gdk4::Monitor,
-    tray_backend: Option<Arc<modules::tray::TrayBackend>>,
-) {
+fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::Sources) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("vibebar-p4")
@@ -95,36 +91,26 @@ fn create_window(
     });
 
     // Initialize modules - Left (User Layout)
-    modules::disk::init(&left, "/", " ");
-    modules::disk::init(&left, "/mnt/storage", " ");
-    modules::ram::init(&left);
-    modules::gpu::init(&left);
-    modules::cpu::init(&left);
+    modules::stats::init(&window, &left, &sources.stats);
 
     // Initialize modules - Center
-    modules::workspaces::init(&center);
+    modules::workspaces::init(&center, &sources.workspaces);
 
-    modules::mpris::init(&right);
-    modules::scripts::init(
-        &right,
-        "checkupdates | wc -l",
-        3600,
-        "",
-        Some("footclient -e paru"),
-    );
+    modules::mpris::init(&right, &sources.media);
+    modules::scripts::init(&right, &sources.updates);
 
-    modules::network::init(&right);
-    modules::aqi::init(&right);
-    modules::battery::init(&right);
-    modules::brightness::init(&right);
-    modules::power_profile::init(&right);
+    modules::network::init(&right, &sources.network);
+    modules::aqi::init(&right, &sources.aqi);
+    modules::battery::init(&right, &sources.stats.battery);
+    modules::brightness::init(&right, &sources.brightness);
+    modules::power_profile::init(&right, &sources.power);
 
-    modules::mic::init(&right);
-    modules::volume::init(&right);
+    modules::mic::init(&right, &sources.audio);
+    modules::volume::init(&right, &sources.audio);
 
-    modules::clock::init(&right);
+    modules::clock::init(&right, &sources.clock);
 
-    if let Some(backend) = tray_backend {
+    if let Some(backend) = &sources.tray {
         modules::tray::init(&right, backend);
     }
 
@@ -162,14 +148,17 @@ fn main() {
         .flags(ApplicationFlags::ALLOW_REPLACEMENT | ApplicationFlags::REPLACE)
         .build();
 
-    app.connect_activate(|app| {
+    let sources = OnceCell::new();
+    app.connect_activate(move |app| {
+        if !app.windows().is_empty() {
+            return;
+        }
         // Load CSS once
         let provider = gtk4::CssProvider::new();
         // Load the user's restored style.css
         provider.load_from_data(include_str!("style.css"));
 
-        let tray_backend =
-            runtime::init().block_on(async { modules::tray::TrayBackend::new().await });
+        let sources = sources.get_or_init(modules::Sources::new);
 
         if let Some(display) = gdk4::Display::default() {
             gtk4::style_context_add_provider_for_display(
@@ -185,7 +174,7 @@ fn main() {
                     .item(i)
                     .and_then(|m| m.downcast::<gdk4::Monitor>().ok())
                 {
-                    create_window(app, &monitor, tray_backend.clone());
+                    create_window(app, &monitor, sources);
                 }
             }
         }
@@ -203,6 +192,7 @@ fn restart() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
     let args = std::env::args_os()
         .map(|arg| CString::new(arg.as_bytes()))
         .collect::<Result<Vec<_>, _>>()?;
-    nix::unistd::execv(&path, &args)?;
-    Ok(())
+    nix::unistd::execv(&path, &args)
+        .map(|never| match never {})
+        .map_err(Into::into)
 }

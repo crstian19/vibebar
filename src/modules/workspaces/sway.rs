@@ -1,102 +1,49 @@
-use super::{WorkspaceButtonData, WorkspaceTarget};
-use futures::StreamExt;
+use super::{Commands, State, Workspace, WorkspaceTarget, focus, icon, ui};
+use futures_util::StreamExt;
+use swayipc_async::{Connection, Event, EventType, Fallible, WorkspaceChange};
 
-pub(super) fn run(
-    rx_ws: tokio::sync::mpsc::UnboundedReceiver<WorkspaceTarget>,
-    tx: tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>,
-) {
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("[workspaces] failed to create sway runtime: {}", e);
-            return;
-        }
-    };
-
-    rt.block_on(async move {
-        let events_connection = match swayipc_async::Connection::new().await {
-            Ok(connection) => connection,
-            Err(e) => {
-                eprintln!("[workspaces] sway IPC unavailable: {}", e);
-                return;
-            }
-        };
-
-        let mut events = match events_connection
-            .subscribe([swayipc_async::EventType::Workspace])
-            .await
-        {
-            Ok(events) => events,
-            Err(e) => {
-                eprintln!("[workspaces] sway workspace subscription failed: {}", e);
-                return;
-            }
-        };
-
-        let mut query_connection = match swayipc_async::Connection::new().await {
-            Ok(connection) => connection,
-            Err(e) => {
-                eprintln!("[workspaces] sway query connection failed: {}", e);
-                return;
-            }
-        };
-
-        let mut command_connection = match swayipc_async::Connection::new().await {
-            Ok(connection) => connection,
-            Err(e) => {
-                eprintln!("[workspaces] sway command connection failed: {}", e);
-                return;
-            }
-        };
-
-        tokio::spawn(async move {
-            let mut rx_ws = rx_ws;
-            while let Some(target) = rx_ws.recv().await {
-                let WorkspaceTarget::SwayName(name) = target else {
-                    continue;
-                };
+pub(super) async fn run(mut commands: Commands, state: State) -> Fallible<()> {
+    let mut events = Connection::new()
+        .await?
+        .subscribe([EventType::Workspace])
+        .await?;
+    let mut ipc = Connection::new().await?;
+    refresh(&mut ipc, &state).await?;
+    loop {
+        tokio::select! {
+            command = commands.recv() => {
+                let Some(WorkspaceTarget::SwayName(name)) = command else { break };
                 let escaped = name.replace('\\', "\\\\").replace('"', "\\\"");
-                let _ = command_connection
-                    .run_command(format!("workspace \"{}\"", escaped))
-                    .await;
+                ipc.run_command(format!("workspace \"{escaped}\"")).await?;
             }
-        });
-
-        send_workspaces(&mut query_connection, &tx).await;
-
-        while let Some(event) = events.next().await {
-            match event {
-                Ok(swayipc_async::Event::Workspace(_)) => {
-                    send_workspaces(&mut query_connection, &tx).await;
+            event = events.next() => {
+                let Some(event) = event else { break };
+                let Event::Workspace(event) = event? else { continue };
+                match event.change {
+                    WorkspaceChange::Urgent => continue,
+                    WorkspaceChange::Focus if let Some(name) = event.current.and_then(|w| w.name)
+                        && focus(&state, &WorkspaceTarget::SwayName(name), true) => continue,
+                    _ => refresh(&mut ipc, &state).await?,
                 }
-                Ok(_) => {}
-                Err(e) => eprintln!("[workspaces] sway event error: {}", e),
             }
         }
-    });
+    }
+    Ok(())
 }
 
-async fn send_workspaces(
-    connection: &mut swayipc_async::Connection,
-    tx: &tokio::sync::mpsc::UnboundedSender<Vec<WorkspaceButtonData>>,
-) {
-    match connection.get_workspaces().await {
-        Ok(mut workspaces) => {
-            workspaces.sort_by_key(|w| (w.num, w.name.clone()));
-            let ws_data = workspaces
-                .into_iter()
-                .map(|w| WorkspaceButtonData {
-                    target: WorkspaceTarget::SwayName(w.name.clone()),
-                    name: w.name,
-                    focused: w.focused,
-                    sort_key: w.num as i64,
-                })
-                .collect();
-            let _ = tx.send(ws_data);
-        }
-        Err(e) => eprintln!("[workspaces] sway workspace query failed: {}", e),
-    }
+async fn refresh(ipc: &mut Connection, state: &State) -> Fallible<()> {
+    let mut workspaces = ipc.get_workspaces().await?;
+    workspaces.sort_by(|a, b| a.num.cmp(&b.num).then_with(|| a.name.cmp(&b.name)));
+    ui::publish(
+        state,
+        workspaces
+            .into_iter()
+            .map(|ws| Workspace {
+                icon: icon(&ws.name),
+                target: WorkspaceTarget::SwayName(ws.name),
+                focused: ws.focused,
+            })
+            .collect(),
+    );
+    Ok(())
 }
