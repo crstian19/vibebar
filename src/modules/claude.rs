@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(30);
+/// SIGRTMIN+13 refreshes now, as Waybar's `signal: 13` did.
+const SIGNAL: i32 = 13;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
@@ -162,9 +164,21 @@ pub fn init(container: &gtk4::Box, card: std::rc::Rc<crate::modules::usage_card:
         ui::set_markup(&label, &mut cache, view(&u));
     };
     update();
+    let update = std::rc::Rc::new(std::cell::RefCell::new(update));
+    let tick = update.clone();
     glib::timeout_add_local(EVERY, move || {
-        update();
+        tick.borrow_mut()();
         glib::ControlFlow::Continue
+    });
+    // `pkill -RTMIN+13 vibebar` (the status line's hook) refreshes at once,
+    // like the old Waybar module's signal 13.
+    let refresh = std::sync::Arc::new(tokio::sync::Notify::new());
+    crate::signals::on_rtmin(SIGNAL, refresh.clone());
+    glib::MainContext::default().spawn_local(async move {
+        loop {
+            refresh.notified().await;
+            update.borrow_mut()();
+        }
     });
 }
 
