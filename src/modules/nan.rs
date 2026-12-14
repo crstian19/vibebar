@@ -99,7 +99,23 @@ fn home() -> Option<PathBuf> {
 
 fn read_key() -> Option<String> {
     let yaml = std::fs::read_to_string(home()?.join(".omp/agent/models.yml")).ok()?;
-    omp_key(&yaml).filter(|k| valid_key(k))
+    resolve_key(&omp_key(&yaml)?, |name| std::env::var(name).ok())
+}
+
+/// Like omp, an apiKey that names a set environment variable means that
+/// variable's value. A name whose variable is not set is never sent as if it
+/// were the key.
+pub fn resolve_key(raw: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
+    if let Some(value) = env(raw).map(|v| v.trim().to_string())
+        && !value.is_empty()
+    {
+        return Some(value).filter(|k| valid_key(k));
+    }
+    let env_name = raw
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && raw.starts_with(|c: char| c.is_ascii_uppercase() || c == '_');
+    (!env_name && valid_key(raw)).then(|| raw.to_string())
 }
 
 fn read_budget() -> Option<f64> {
@@ -152,12 +168,12 @@ pub fn init(card: std::rc::Rc<crate::modules::usage_card::UsageCard>) {
                     card.set_nan(&c, budget, None);
                     last = Some(c);
                 }
-                // Keep the last reading on screen and say why it is not fresh.
-                Err(why) => {
-                    if let Some(c) = &last {
-                        card.set_nan(c, budget, Some(&why));
-                    }
-                }
+                // Keep the last reading on screen and say why it is not fresh;
+                // with no reading yet, still say what went wrong.
+                Err(why) => match &last {
+                    Some(c) => card.set_nan(c, budget, Some(&why)),
+                    None => card.set_nan_error(&why),
+                },
             }
         }
     });
@@ -222,6 +238,25 @@ mod tests {
             "key before url, at EOF"
         );
         assert_eq!(omp_key("  other:\n    apiKey: x\n"), None);
+    }
+
+    #[test]
+    fn resolve_key_cases() {
+        let env = |name: &str| match name {
+            "NAN_API_KEY" => Some("sk-nan_fromenv".to_string()),
+            "EMPTY_KEY" => Some(String::new()),
+            _ => None,
+        };
+        let cases = [
+            ("literal key", "sk-nan_123", Some("sk-nan_123")),
+            ("env var name is resolved", "NAN_API_KEY", Some("sk-nan_fromenv")),
+            ("unset env var name is not sent", "MISSING_KEY", None),
+            ("empty env var is not sent", "EMPTY_KEY", None),
+            ("bad characters", "sk nan", None),
+        ];
+        for (name, raw, want) in cases {
+            assert_eq!(resolve_key(raw, env).as_deref(), want, "{name}");
+        }
     }
 
     #[test]
