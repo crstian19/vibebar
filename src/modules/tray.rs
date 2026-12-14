@@ -491,6 +491,7 @@ fn setup_button_signals(btn: &Button, id: &str, backend: &Arc<TrayBackend>) {
                 .has_arrow(false)
                 .build();
             popover.set_parent(&btn_right);
+            crate::modules::press::mark_open(&popover);
 
             let vbox = create_menu_vbox(
                 menu.submenus,
@@ -499,7 +500,13 @@ fn setup_button_signals(btn: &Button, id: &str, backend: &Arc<TrayBackend>) {
                 tx_act_right.clone(),
                 Some(popover.clone()),
             );
-            popover.set_child(Some(&vbox));
+            crate::modules::motion::card(&popover, &vbox);
+            // A new menu is built on every right click: drop it once closed,
+            // or each one stays parented to the button for good.
+            popover.connect_closed(|p| {
+                let p = p.clone();
+                glib::idle_add_local_once(move || p.unparent());
+            });
             popover.popup();
         }
     });
@@ -587,7 +594,9 @@ fn create_menu_vbox(
         item_box.append(&label);
 
         if !item.submenu.is_empty() {
-            item_box.append(&Image::from_icon_name("pan-end-symbolic"));
+            let chevron = Image::from_icon_name("pan-end-symbolic");
+            chevron.add_css_class("chev");
+            item_box.append(&chevron);
         }
 
         let item_btn = Button::builder()
@@ -618,7 +627,25 @@ fn create_menu_vbox(
                     tx_sub.clone(),
                     Some(sub_pop.clone()),
                 );
-                sub_pop.set_child(Some(&sub_vbox));
+                crate::modules::motion::card(&sub_pop, &sub_vbox);
+                // The row stays lit and its chevron leans towards the open
+                // submenu (GodGMN's rotating chevrons).
+                let row = btn_sub.downgrade();
+                sub_pop.connect_show(move |_| {
+                    if let Some(r) = row.upgrade() {
+                        r.add_css_class("sub-open");
+                    }
+                });
+                let row = btn_sub.downgrade();
+                sub_pop.connect_hide(move |_| {
+                    if let Some(r) = row.upgrade() {
+                        r.remove_css_class("sub-open");
+                    }
+                });
+                sub_pop.connect_closed(|p| {
+                    let p = p.clone();
+                    glib::idle_add_local_once(move || p.unparent());
+                });
                 sub_pop.popup();
             });
         } else {

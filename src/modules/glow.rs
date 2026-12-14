@@ -87,13 +87,22 @@ impl Tween {
         from + (to - from) * ease(t.clamp(0.0, 1.0))
     }
 
+    /// Whether moving to `target` needs frames: not when it is already
+    /// heading there, nor when it is at rest on it. Callers set the same
+    /// target on every update; without this each one would start a frame
+    /// loop (and a relayout per frame) for nothing.
+    pub fn needs_frames(running: bool, value: f64, to: f64, target: f64) -> bool {
+        let goal = if running { to } else { value };
+        (target - goal).abs() >= f64::EPSILON
+    }
+
     pub fn set(
         self: &Rc<Self>,
         widget: &impl IsA<gtk4::Widget>,
         target: f64,
         on_frame: impl Fn(f64) + 'static,
     ) {
-        if (target - self.to.get()).abs() < f64::EPSILON && self.running.get() {
+        if !Tween::needs_frames(self.running.get(), self.value.get(), self.to.get(), target) {
             return;
         }
         self.from.set(self.value.get());
@@ -190,6 +199,16 @@ impl Meter {
     /// Fixed colour instead of heat.
     pub fn set_color(&self, rgb: (f64, f64, f64)) {
         self.color.set(Some(rgb));
+    }
+
+    /// Grows again from empty to its current values, as GodGMN's meters do
+    /// when their panel opens.
+    pub fn replay(&self) {
+        let (back, front) = (self.back.to.get(), self.front.to.get());
+        self.back.jump(0.0);
+        self.front.jump(0.0);
+        self.area.queue_draw();
+        self.set(back, front);
     }
 
     pub fn set(&self, back: f64, front: f64) {
@@ -331,6 +350,23 @@ pub fn rail(animate: bool) -> DrawingArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tween_needs_frames_only_for_a_real_move() {
+        let cases = [
+            ("at rest on the target", false, 30.0, 30.0, 30.0, false),
+            ("at rest elsewhere", false, 24.0, 24.0, 30.0, true),
+            ("already heading there", true, 27.0, 30.0, 30.0, false),
+            ("heading somewhere else", true, 27.0, 30.0, 24.0, true),
+        ];
+        for (name, running, value, to, target, want) in cases {
+            assert_eq!(
+                Tween::needs_frames(running, value, to, target),
+                want,
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn easing_endpoints() {

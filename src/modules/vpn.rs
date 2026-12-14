@@ -214,9 +214,14 @@ pub fn init(container: &gtk4::Box) {
     crate::signals::on_rtmin(9, refresh.clone());
     {
         let refresh = refresh.clone();
-        btn.connect_clicked(move |_| {
+        btn.connect_clicked(move |b| {
+            if b.has_css_class("busy") {
+                return; // a switch is already running
+            }
+            // The icon pulses while the switch runs (GodGMN's loading pulse).
+            b.add_css_class("busy");
             let refresh = refresh.clone();
-            runtime::handle().spawn(async move {
+            let job = runtime::handle().spawn(async move {
                 // Never select blindly when the routes cannot be read.
                 if run("netbird", &["routes", "list"]).await.contains("- ID:") {
                     let on = netbird_state().await.exit_node.is_some();
@@ -224,6 +229,13 @@ pub fn init(container: &gtk4::Box) {
                     run("netbird", &["routes", verb, EXIT_NODE]).await;
                 }
                 refresh.notify_one();
+            });
+            let b = b.downgrade();
+            glib::MainContext::default().spawn_local(async move {
+                let _ = job.await;
+                if let Some(b) = b.upgrade() {
+                    b.remove_css_class("busy");
+                }
             });
         });
     }
