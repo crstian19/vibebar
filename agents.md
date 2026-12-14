@@ -17,6 +17,7 @@ Useful checks:
 
 ```bash
 cargo check
+cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
@@ -29,17 +30,17 @@ cargo clippy --all-targets -- -D warnings
 - `create_window()` creates one `gtk4::ApplicationWindow` per monitor.
 - Each window is converted to a layer-shell surface via `gtk4-layer-shell`.
 - Modules are appended directly into left, center, and right GTK boxes.
-- Fast UI updates use `glib::timeout_add_local()`.
-- Blocking or async sources use a background `std::thread` plus `tokio::sync::mpsc::unbounded_channel` back to `glib::MainContext::default().spawn_local()`.
+- Each window binds to shared `modules::Sources` created once during activation. `ui::bind` paints the current `tokio::sync::watch` value, then observes changes on GTK's main context and aborts the task when the widget dies.
+- `ui::publish` suppresses identical snapshots. User actions use ordered queues or asynchronous service calls.
 - `SIGUSR2` is caught via `sigwait(2)` (blocking in a dedicated thread, inherited signal mask) and re-dispatches the restart to the GTK main-loop thread via `glib::idle_add_once()`. The signal is blocked before GTK or Tokio starts any threads; the idle callback runs the restart on the GTK main loop.
 
 ### Runtime
 
 `src/runtime.rs` owns a single shared Tokio multi-thread runtime, created lazily via `runtime::init()` (a `OnceLock<Runtime>`) and used for the lifetime of the process. `runtime::handle()` returns a clonable `Handle` that any module can `spawn` onto.
 
-- The tray/SNI backend is constructed with `runtime::init().block_on(TrayBackend::new())`.
-- Async modules (`aqi`, `scripts`) call `runtime::handle().spawn(async { ... })` instead of spinning up their own thread + runtime.
-- Modules that only need blocking I/O or mainloop polling (PulseAudio `volume`/`mic`, network, brightness inotify watcher) still use plain `std::thread::spawn` since they don't need a Tokio context.
+- Two Tokio workers run the tray client, compositor IPC, network monitoring, inotify, AQI and child processes.
+- The GLib main context handles GTK and GIO D-Bus notifications. The audio observer and sensor sampler each have one blocking thread for all outputs.
+- GTK chooses its normal renderer. The Cairo region in `main.rs` sets the surface input area.
 
 ### Layer-Shell Window
 
@@ -49,8 +50,6 @@ cargo clippy --all-targets -- -D warnings
 - Default size: full monitor width × `BAR_HEIGHT` (24px)
 - Exclusive zone: `24px` (`BAR_HEIGHT`)
 - Input region: a single rectangle spanning `INPUT_REGION_WIDTH` (10_000) × `BAR_HEIGHT`, positioned at the bottom of whatever height the compositor allocated (`allocated_height - BAR_HEIGHT`, clamped at 0). This keeps the bar clickable and lets any popover overflow above it remain click-through.
-
-There is no oversized/oversized layer surface. The bar is exactly `24px` tall.
 
 ### Layout
 
@@ -64,29 +63,23 @@ right:  (hexpand spacer)  mpris  scripts  network  aqi  battery  brightness  pow
 
 ## Modules
 
-Each module is `pub fn init(container: &gtk4::Box, ...)` and registers widgets + timers. `src/modules/ui.rs` provides shared `.btn` builders and cached label setters to avoid redundant GTK writes.
+Modules typically expose `start()` to create a shared producer and `init()` to attach a GTK view. The sensor helpers feed the sampler in `stats.rs`. It reads CPU and GPU data on one two-second deadline, handles slower samples on the same thread, skips missed ticks and pauses while all bar windows are unmapped.
 
 ### System
 
 #### `cpu`
 
-`init(&gtk4::Box)`
-
 - Displays max CPU frequency, temperature, and per-core unicode load bars.
 - Click opens `footclient -e btop`.
 - Initial update on startup, then every 2 seconds.
-- Temperature hwmon is **auto-discovered** via `find_cpu_hwmon()`, matching sensor names `k10temp`, `coretemp`, `zenpower`, `k8temp`, `fam15h_power` that have a `temp1_input`.
+- `find_temperature()` looks for `temp1_input` under `k10temp`, `coretemp`, `zenpower`, `k8temp` or `fam15h_power`. The sampler reads per-core `scaling_cur_freq` files through reusable handles and falls back to sysinfo if any are missing.
 
 #### `ram`
-
-`init(&gtk4::Box)`
 
 - Displays used memory percentage.
 - Updates every 30 seconds.
 
 #### `disk`
-
-`init(&gtk4::Box, path: &str, label_prefix: &str)`
 
 - Displays available space for a mount path using `statvfs`.
 - Registered: `/` and `/mnt/storage`.
@@ -94,39 +87,31 @@ Each module is `pub fn init(container: &gtk4::Box, ...)` and registers widgets +
 
 #### `gpu`
 
-`init(&gtk4::Box)`
-
 - Displays AMD GPU busy %, frequency, power draw, and **VRAM %**.
 - Click opens `lact`.
 - Initial update on startup, then every 2 seconds.
-- DRM device base is **auto-discovered** by `find_gpu_device_base()` (the `cardN` — not `cardN-*` — whose `device/` has `gpu_busy_percent`). VRAM comes from `mem_info_vram_used`/`mem_info_vram_total`. The hwmon used for frequency/power is discovered by `find_hwmon_path()` as the hwmon subdir containing `power1_average` (reads `freq1_input` and `power1_average`).
+- `Gpu::discover()` opens `gpu_busy_percent` on a DRM card. `find_hwmon()` locates frequency and power readings. The sampler caches VRAM capacity and reads usage through `mem_info_vram_used`. Failed sensor handles are dropped and rediscovered on the 30-second tick.
 
 ### Network
 
 #### `network`
 
-`init(&gtk4::Box)`
-
-- Displays active non-virtual default-route interface, IP, optional SSID, and up/down traffic speed.
-- Left-click opens `footclient nmtui`.
-- Hover shows a GTK popover with connection details (interface, IP, SSID/signal, stats).
-- Reads `/proc/net/route`, `/proc/net/dev`, `/proc/net/wireless`, and shells out to `ip` and `iwgetid -r`.
-- Virtual interfaces (`veth`, `docker`, `br-*`, `virbr*`, `cni*`, `lxc*`, `tun0`, `tap*`, `lo`, plus `/sys/class/net/<iface>/type == 3`) are filtered out.
-- Bandwidth updates every 1 second. IP/SSID refresh is gated by `last_external_check` every 60 loop iterations.
+- The button shows the type, IPv4 address and optional SSID. Click opens `footclient nmtui`.
+- `network/link.rs` listens for link, IPv4 address and route changes over netlink. On change it picks the lowest-metric up, non-virtual default from `/proc/net/route` and uses `getifaddrs` for the address and prefix. It retries every 30 seconds if blocked.
+- `network/wifi.rs` follows NetworkManager's active access point, SSID, signal and frequency. If the service is unavailable, `iwgetid` runs on a wireless link change or a new hover.
+- `network/rates.rs` reads `/proc/net/dev` only while at least one network popover is mapped. It measures bits per second from byte deltas over actual elapsed time after 350 ms and then once per second.
 
 ### Workspaces
 
 #### `workspaces`
 
-`init(&gtk4::Box)`
-
-- Backends, tried in order on a dedicated `std::thread`:
+- The shared runtime tries these backends in order.
   1. **niri** — `src/modules/workspaces/niri.rs`, raw JSON IPC over `NIRI_SOCKET`.
   2. **Hyprland** — `src/modules/workspaces/hyprland.rs`, raw Unix sockets (`.socket.sock` for commands, `.socket2.sock` for events; falls back to polling if no event socket).
   3. **sway** — `src/modules/workspaces/sway.rs`, `swayipc-async`.
-- `src/modules/workspaces.rs` owns the GTK UI and a `WorkspaceTarget` enum (`HyprlandId(i64)`, `NiriId(u64)`, `SwayName(String)`) for clicks.
-- niri: subscribes to `EventStream`, handles `WorkspacesChanged`, `WorkspaceActivated`, `WorkspaceUrgencyChanged`, `WindowsChanged`; clicks send `Action::FocusWorkspace` by id.
-- Hyprland: reads workspace list via `getworkspaces`, listens on the event socket for `workspace>>`/`destroyworkspace>>`/etc.; clicks dispatch `focusWorkspace` by id.
+- `src/modules/workspaces.rs` reuses buttons keyed by the `WorkspaceTarget` enum (`HyprlandId(i64)`, `NiriId(u64)`, `SwayName(String)`) for clicks.
+- niri: subscribes to `EventStream`, handles `WorkspacesChanged` and `WorkspaceActivated`; clicks send `Action::FocusWorkspace` by id.
+- Hyprland: coalesces related events before querying `j/workspaces` and `j/activeworkspace`. Clicks focus by ID.
 - sway: subscribes to workspace events, queries `get_workspaces()`, focuses by name with `workspace "<name>"`.
 - Workspace icons are fixed mappings for names `"1"` through `"7"`, otherwise a dot icon (``).
 
@@ -134,18 +119,14 @@ Each module is `pub fn init(container: &gtk4::Box, ...)` and registers widgets +
 
 #### `mpris`
 
-`init(&gtk4::Box)`
-
-- Polls `mpris::PlayerFinder` once per second.
-- Shows active player artist/title and playback-state icon.
-- Truncates display text to roughly 60 characters.
-- Click runs `playerctl play-pause`.
+- Subscribes to player ownership and property changes on the GIO session bus. Discovers players concurrently, keeps the latest metadata and prefers playing over paused players.
+- Displays up to 60 characters. Click calls `PlayPause` on the displayed player's D-Bus owner.
 
 ### Audio
 
-#### `volume`
+`audio.rs` shares one libpulse connection, coalesces requests for the current default devices and reconnects with backoff.
 
-`init(&gtk4::Box)`
+#### `volume`
 
 - PulseAudio/libpulse subscription for sink/server changes (reactive display updates via `pipewire-pulse` compatibility).
 - Scroll adjusts default sink volume by 5% per accumulated scroll notch via `wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%+`/`5%-`.
@@ -153,8 +134,6 @@ Each module is `pub fn init(container: &gtk4::Box, ...)` and registers widgets +
 - Control commands go through WirePlumber (`wpctl`) rather than the PulseAudio compat shim (`pactl`).
 
 #### `mic`
-
-`init(&gtk4::Box)`
 
 - PulseAudio/libpulse subscription for source/server changes (reactive display updates via `pipewire-pulse` compatibility).
 - Hidden unless the default source is muted.
@@ -164,42 +143,30 @@ Each module is `pub fn init(container: &gtk4::Box, ...)` and registers widgets +
 
 #### `battery`
 
-`init(&gtk4::Box)`
-
 - Scans `/sys/class/power_supply` for `BAT0`/`BAT1` of type `Battery`; aggregates capacity and rolls up status (Charging → Discharging → Full → Unknown).
 - Auto-hides when no battery is found.
 - Updates every 30 seconds.
 
 #### `brightness`
 
-`init(&gtk4::Box)`
-
 - Reads backlight % directly from sysfs (`/sys/class/backlight/<dev>/brightness` and `max_brightness`); no `brightnessctl` call for reads.
 - Scroll adjusts ±5% via `brightnessctl set 5%+`/`5%-` (brightnessctl handles the polkit/udev permissions that direct sysfs writes would lack).
 - Auto-hides when no backlight device exists.
-- **Reactive**: a background thread watches the sysfs `brightness` file with `nix::sys::inotify` (`IN_MODIFY`) and refreshes the label only when the value actually changes (covers hardware keys, brightnessctl, and direct sysfs writes). Falls back to a 5s poll if the kernel/driver does not support inotify on the attribute.
+- The shared runtime watches the sysfs `brightness` file with `nix::sys::inotify` (`IN_MODIFY`) and refreshes the label only when the value actually changes (covers hardware keys, brightnessctl, and direct sysfs writes). Falls back to a 5s poll if the kernel/driver does not support inotify on the attribute.
 
 #### `power_profile`
 
-`init(&gtk4::Box)`
-
-- Reads current profile via `powerprofilesctl get`; click cycles to the next profile from `powerprofilesctl list` (falls back to `[power-saver, balanced, performance]`).
-- Auto-hides when `powerprofilesctl` is unavailable.
-- Updates every 10 seconds.
+- Observes `ActiveProfile` and `Profiles` on the UPower or legacy power-profiles-daemon bus name. Click asynchronously sets the next available profile. The button hides when no service is available.
 
 ### Utilities
 
 #### `clock`
 
-`init(&gtk4::Box)`
-
 - Shows local time as `%a %d %b %H:%M` (e.g. `Wed 19 Jun 14:30`).
-- Hover shows a full-year calendar in a GTK popover (markup generated from `chrono`).
-- Updates every 30 seconds.
+- Hover builds a calendar for the current year. Its markup is reused until the date changes.
+- The clock updates at each minute boundary.
 
 #### `scripts`
-
-`init(&gtk4::Box, command: &str, interval_secs: u64, prefix: &str, click_command: Option<&str>)`
 
 - Runs simple commands directly; falls back to `sh -c` only when shell metacharacters (`| & ; < > $ \` " ' ( )`) are present.
 - `checkupdates | wc -l` is special-cased to run `checkupdates` directly and count stdout lines in-process.
@@ -210,45 +177,17 @@ Each module is `pub fn init(container: &gtk4::Box, ...)` and registers widgets +
 
 #### `aqi`
 
-`init(&gtk4::Box)`
-
 - Fetches WAQI data every 30 minutes.
 - Token and city are hard-coded in `src/modules/aqi.rs` (`Murcia`). A Mozilla geolocation fallback exists only when `CITY` is empty.
-- Creates a new `reqwest::Client` per fetch.
+- One shared task reuses a single `reqwest::Client`.
 
 ### System Tray
 
 #### `tray`
 
-`init(&gtk4::Box, backend: Arc<TrayBackend>)`
-
-- Hosts StatusNotifierItem icons through the `system-tray` crate on the shared tray Tokio runtime.
-- Maintains item and menu state in shared maps.
-- Left-click activates an SNI item.
-- Right-click shows a GTK popover menu for SNI items.
-- Also subscribes to XEmbed events and creates `.btn.xembed` buttons for legacy tray icons.
-
-#### `xembed`
-
-`new() -> Option<Arc<XEmbedBackend>>`
-
-- Manages the legacy XEmbed system tray selection `_NET_SYSTEM_TRAY_S{screen}` using `x11rb`.
-- Creates a mapped override-redirect X11 manager window at `(-32000, -32000)`, 24×24.
-- Applies an empty SHAPE bounding/input region while hidden.
-- Sets EWMH metadata: window name/class, `_NET_WM_WINDOW_TYPE_DOCK`, skip taskbar/pager, below, PID, opacity 0%.
-- Claims the tray selection and sends the `MANAGER` client event.
-- Reparents docked client windows under the manager and sends XEmbed embedded/activate/focus events.
-- Captures icon pixels once per second with `get_image`.
-- Tracks per-window capture failures and removes broken windows after `MAX_FAILS = 3`.
-
-Niri-specific behavior:
-
-- `should_avoid_onscreen_manager()` returns true when `NIRI_SOCKET` is set or `XDG_CURRENT_DESKTOP` contains `niri`.
-- On niri, XEmbed icons and left-clicks remain enabled.
-- On niri, XEmbed right-click/context menus are intentionally suppressed. Xwayland context menus are not globally placeable on niri: they appear only relative to existing Xwayland surfaces and disappear when no Xwayland surface is present on the workspace.
-- `VIBEBAR_XEMBED_MOVE_MANAGER=1` — force the old teleporting-manager behavior for debugging or sway-like environments.
-- `VIBEBAR_XEMBED_NEVER_MOVE_MANAGER=1` — force the niri-safe behavior even outside niri.
-- `VIBEBAR_NO_XEMBED=1` — disable the legacy XEmbed backend entirely.
+- One `system-tray` client hosts StatusNotifierItem icons. Legacy XEmbed support has been removed.
+- Left-click activates the item. Right-click reads the current menu from the client and opens a GTK popover. Closing a menu unparents it to release the backing surface.
+- Icon data is shared across outputs. Status updates change visibility independently of icon changes.
 
 ## Styling
 
@@ -266,7 +205,6 @@ Niri-specific behavior:
 | `.popover-title` / `.popover-info` / `.popover-stats` | Popover text styles |
 | `.menu-btn` (incl. `:hover`/`:active`/`:disabled`/`label`) | SNI menu items |
 | `separator` | Thin divider in menus |
-| `#tray .btn.xembed` (+ `image`) | Legacy XEmbed tray buttons |
 
 ### Bar Settings
 
@@ -288,46 +226,27 @@ Niri-specific behavior:
 1. Add a module file under `src/modules/`.
 2. Export it from `src/modules/mod.rs`.
 3. Register it in `create_window()` in `src/main.rs`.
-4. Use `src/modules/ui.rs` for standard `.btn` buttons and cached label updates.
-5. Prefer existing update patterns:
-   - `glib::timeout_add_local()` for cheap GTK-main-loop polling.
-   - background thread + channel for blocking IO.
-   - `crate::runtime::handle().spawn(async { ... })` for async libraries (reqwest, mpris, system-tray). Do **not** create per-module `tokio::runtime::Runtime`s.
+4. Add machine-wide state to `modules::Sources` and use `ui::bind` for each output's widgets. Keep GTK access on the main context.
+5. Use `crate::runtime::handle().spawn(...)` for asynchronous work and the existing sampler for compatible periodic sensor reads.
 6. Add CSS classes using the existing `.btn`/popover/menu system.
-
-Minimal template:
-
-```rust
-pub fn init(container: &gtk4::Box) {
-    let btn = gtk4::Button::builder().label("ICON ...").build();
-    btn.add_css_class("btn");
-    container.append(&btn);
-
-    glib::timeout_add_local(std::time::Duration::from_secs(5), move || {
-        btn.set_label("ICON value");
-        glib::ControlFlow::Continue
-    });
-}
-```
 
 ## Dependencies
 
 Runtime/library highlights (see `Cargo.toml`):
 
 - GTK/layer shell: `gtk4`, `gdk4`, `glib`, `gtk4-layer-shell`, `cairo-rs`
-- Async/system: `tokio`, `futures`, `futures-util`, `nix` (features: `fs`, `process`, `inotify`), `async-trait`
-- Compositor IPC: `niri-ipc`, `swayipc-async`
-- Tray: `system-tray`, `x11rb` (`all-extensions`)
-- Audio/media: `libpulse-binding`, `mpris`
+- Async/system dependencies include `tokio`, `futures-util`, `async-io` and `nix`.
+- Compositor IPC uses `swayipc-async` and raw Unix sockets.
+- Tray and audio use `system-tray` and `libpulse-binding`. GIO handles media controls.
 - System/network/data: `sysinfo`, `reqwest`, `serde`, `serde_json`, `chrono`
 
 External commands used by modules:
 
 - `footclient`, `btop`, `lact`, `nmtui` (clicks)
-- `wpctl` (volume/mic control), `playerctl` (media)
-- `brightnessctl`, `powerprofilesctl` (laptop)
-- `ip`, `iwgetid` (network)
-- `checkupdates` (scripts)
+- `wpctl` (volume/mic control)
+- `brightnessctl` (backlight)
+- `iwgetid` (optional Wi-Fi fallback)
+- `checkupdates`, `paru` (scripts)
 
 Note: `volume` and `mic` control commands go through `wpctl` (WirePlumber), while reactive display updates use libpulse's subscription API (which talks to PipeWire via the `pipewire-pulse` compat server).
 
@@ -354,14 +273,7 @@ Note: `volume` and `mic` control commands go through `wpctl` (WirePlumber), whil
 ### Tray Missing
 
 - SNI requires the `system-tray` crate client to connect successfully (the tray runtime is created lazily on `activate`).
-- Legacy XEmbed requires Xwayland and no competing `_NET_SYSTEM_TRAY_S{screen}` owner.
-- Use `VIBEBAR_NO_XEMBED=1` to isolate SNI-only behavior.
-
-### XEmbed Context Menus On Niri
-
-- XEmbed right-click menus are intentionally disabled by default on niri.
-- They rely on X11 override-redirect popup semantics that do not map cleanly to niri's Xwayland surface model.
-- Use `VIBEBAR_XEMBED_MOVE_MANAGER=1` only for debugging; it may reintroduce ghost/placement issues.
+- Applications must provide a StatusNotifierItem on the session bus. XEmbed-only icons are unsupported.
 
 ### SIGUSR2 Restart Fails
 

@@ -19,4 +19,19 @@ pub mod vpn;
 pub mod weather;
 pub mod workspaces;
 mod wpctl;
-pub(crate) mod xembed;
+
+/// Producers that live as long as the application and are shared by every
+/// output, so a second monitor does not double the work.
+pub struct Sources {
+    pub tray: Option<tray::TrayBackend>,
+    pub network: network::Network,
+}
+
+impl Sources {
+    pub fn new() -> Self {
+        Self {
+            tray: crate::runtime::init().block_on(tray::TrayBackend::new()),
+            network: network::start(),
+        }
+    }
+}

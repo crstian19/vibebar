@@ -44,13 +44,15 @@ A custom Wayland status bar built with Rust and GTK4. It runs on my machine, aga
 ## Stack
 
 - Rust 2024 edition, GTK4 + `gtk4-layer-shell` (Wayland layer-shell protocol)
-- Compositor IPC: `niri-ipc`, `swayipc-async`, raw Unix sockets (Hyprland)
-- Audio: `libpulse-binding`
-- Media: `mpris` (D-Bus)
-- System tray: `system-tray` (SNI host) + `x11rb` (XEmbed fallback for legacy icons)
-- System info: `sysinfo`, `nix` (`statvfs`), direct sysfs reads
-- Async: one shared `tokio` runtime (`src/runtime.rs`) for the tray/SNI backend and async modules (`aqi`, `scripts`); plain background threads for mainloop/polling modules (PulseAudio `volume`/`mic`, network, brightness inotify watcher)
+- Compositor IPC uses `swayipc-async` for sway and Unix sockets for niri and Hyprland.
+- A single `libpulse-binding` subscription tracks the default sink and source.
+- GIO handles MPRIS, NetworkManager and power-profile D-Bus notifications.
+- The tray uses `system-tray` for StatusNotifierItem (SNI) icons and D-Bus menus. Legacy XEmbed-only icons no longer appear.
+- System data comes from `sysinfo`, `nix`, sysfs and procfs.
+- Each output has a GTK view. All outputs share the same data sources, including one sensor sampler and a two-worker Tokio runtime. GTK chooses its renderer as usual.
 - Full list in [`Cargo.toml`](Cargo.toml)
+
+See [resource measurements](docs/resource-usage.md) for CPU, memory and read counts on one and two displays, plus the test method.
 
 ## Modules
 
@@ -66,18 +68,24 @@ right:  mpris  scripts  network  aqi  battery  brightness  power_profile  mic  v
 | `ram` | Used memory %. 30s. |
 | `disk` | Available space for a mount via `statvfs`. Registered for `/` and `/mnt/storage`. 300s. |
 | `gpu` | AMD GPU busy %, frequency, power draw, and VRAM %. DRM card and hwmon are auto-discovered. Click → `lact`. 2s. |
-| `network` | Default-route interface, IP, optional SSID, live up/down traffic with auto unit scaling. Hover → popover with details. Click → `footclient nmtui`. Traffic 1s, IP/SSID every 60 ticks. |
+| `network` | Watches the default IPv4 route, address and optional SSID. Hover for connection details and upload/download rates. Click opens `footclient nmtui`. |
 | `workspaces` | Auto-detects **niri → Hyprland → sway**. Clickable workspace buttons with fixed icon mapping for names `1`–`7`. |
 | `mpris` | Active player artist/title + playback-state icon. Click → `playerctl play-pause`. Truncates to ~60 chars. 1s. |
 | `volume` | Default sink volume %, scroll adjusts ±5% via `wpctl`, click opens the mixer card (output devices, output and mic levels, per-app volume and mute). Reactive via libpulse subscription. |
 | `mic` | Default source; hidden unless muted. Click toggles mute via `wpctl`. Reactive via libpulse subscription. |
 | `battery` | Aggregated `BAT0`/`BAT1` capacity with charging icon. Auto-hides when no battery is present. 30s. |
 | `brightness` | Backlight %. Scroll adjusts ±5% via `brightnessctl`. Reads directly from sysfs; updates reactively via inotify on the brightness file. Auto-hides when no backlight device exists. |
-| `power_profile` | Cycles `powerprofilesctl` profiles (`power-saver` → `balanced` → `performance`) on click. 10s. |
-| `clock` | Local time `Wed 19 Jun HH:MM`. Hover → full-year calendar popover. 30s. |
+| `power_profile` | Tracks the active profile over D-Bus. Click cycles through the profiles the service advertises. Hides when unavailable. |
+| `clock` | Local time `Wed 19 Jun HH:MM` updates on the minute. Hover builds a full-year calendar, cached for the day. |
 | `scripts` | Runs a command at an interval with an optional prefix and click command. Simple commands run directly; shell metacharacters fall back to `sh -c`. JSON stdout supporting `{"text": ...}`. `checkupdates \| wc -l` special-cased. |
 | `aqi` | WAQI air-quality fetch for a hard-coded city/token. 30 min. |
-| `tray` | StatusNotifierItem host plus a legacy XEmbed backend. |
+| `tray` | Left-click an SNI icon to activate it. Right-click for its GTK menu. |
+
+### Network throughput
+
+Linux exposes cumulative receive and transmit byte counters. The interface's `speed` attribute gives the negotiated link rate. Vibebar reads both counters from `/proc/net/dev` only while a network popover is visible. The first reading appears after about 350 ms, then once per second. It uses actual elapsed time and resets the baseline when the link changes, counters reset or the machine resumes after a long gap.
+
+Route and address changes arrive through netlink. On Wi-Fi, NetworkManager provides SSID, signal strength and frequency. Systems without NetworkManager can use `iwgetid` on connection changes or hover.
 
 ## Layer Shell
 
@@ -113,10 +121,10 @@ An Arch `PKGBUILD` (`vibebar-p4-git`) is also included.
 Intentional, not bugs:
 
 - `aqi.rs`: WAQI token + city `Murcia`
-- `main.rs`: disk mounts `/` and `/mnt/storage`
-- `style.css`: `#main-container` `padding: 0 1280px` (tuned for my ultrawide)
+- `disk.rs`: disk mounts `/` and `/mnt/storage`
+- `style.css`: `#main-container` `padding: 0 1280px` on 32:9 monitors
 - `battery.rs`: only looks at `BAT0`/`BAT1`
-- External commands assumed on `PATH`: `footclient`, `btop`, `lact`, `nmtui`, `wpctl`, `playerctl`, `ip`, `iwgetid`, `checkupdates`, `brightnessctl`, `powerprofilesctl`
+- External commands assumed on `PATH`: `footclient`, `btop`, `lact`, `nmtui`, `wpctl`, `checkupdates`, `paru`, `brightnessctl` and optional `iwgetid`
 
 CPU temperature hwmon and GPU DRM/hwmon paths are **auto-discovered**, not hard-coded.
 

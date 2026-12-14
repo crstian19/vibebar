@@ -2,7 +2,7 @@ use gtk4::gio::ApplicationFlags;
 use gtk4::prelude::*;
 use gtk4::{Application, ApplicationWindow, Box, Orientation};
 use gtk4_layer_shell::{Edge, Layer, LayerShell};
-use std::sync::Arc;
+use std::cell::OnceCell;
 
 mod modules;
 mod runtime;
@@ -11,11 +11,7 @@ mod signals;
 const BAR_HEIGHT: i32 = 34;
 const INPUT_REGION_WIDTH: i32 = 10_000;
 
-fn create_window(
-    app: &Application,
-    monitor: &gdk4::Monitor,
-    tray_backend: Option<Arc<modules::tray::TrayBackend>>,
-) {
+fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::Sources) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("vibebar")
@@ -171,11 +167,11 @@ fn create_window(
     let net_pill = pill(&right);
     modules::pulseaudio::init(&net_pill);
     modules::vpn::init(&net_pill);
-    modules::network::init(&net_pill);
+    modules::network::init(&net_pill, &sources.network);
     let clock_pill = pill(&right);
     modules::clock::init(&clock_pill);
 
-    if let Some(backend) = tray_backend {
+    if let Some(backend) = &sources.tray {
         let tray_pill = pill(&right);
         modules::tray::init(&tray_pill, backend);
     }
@@ -214,14 +210,17 @@ fn main() {
         .flags(ApplicationFlags::ALLOW_REPLACEMENT | ApplicationFlags::REPLACE)
         .build();
 
-    app.connect_activate(|app| {
+    let sources = OnceCell::new();
+    app.connect_activate(move |app| {
+        if !app.windows().is_empty() {
+            return;
+        }
         // Load CSS once
         let provider = gtk4::CssProvider::new();
         // Load the user's restored style.css
         provider.load_from_data(include_str!("style.css"));
 
-        let tray_backend =
-            runtime::init().block_on(async { modules::tray::TrayBackend::new().await });
+        let sources = sources.get_or_init(modules::Sources::new);
 
         if let Some(display) = gdk4::Display::default() {
             gtk4::style_context_add_provider_for_display(
@@ -237,7 +236,7 @@ fn main() {
                     .item(i)
                     .and_then(|m| m.downcast::<gdk4::Monitor>().ok())
                 {
-                    create_window(app, &monitor, tray_backend.clone());
+                    create_window(app, &monitor, sources);
                 }
             }
         }
@@ -255,7 +254,7 @@ fn restart() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
     let args = std::env::args_os()
         .map(|arg| CString::new(arg.as_bytes()))
         .collect::<Result<Vec<_>, _>>()?;
-    // execv only returns on failure.
-    let error = nix::unistd::execv(&path, &args).unwrap_err();
-    Err(error.into())
+    nix::unistd::execv(&path, &args)
+        .map(|never| match never {})
+        .map_err(Into::into)
 }
