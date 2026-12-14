@@ -1,6 +1,7 @@
 //! Clock: time in bold, date dimmed. Hover opens a calendar card that rises
 //! in: a month grid, Sunday first (en_US), ISO weeks on the right, today in a
 //! gradient circle. Scroll moves by month and the grid slides sideways.
+use crate::modules::ui;
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
 use gtk4::prelude::*;
 use gtk4::{
@@ -165,21 +166,27 @@ pub fn init(container: &gtk4::Box) {
     }
     button.add_controller(scroll);
 
-    // Wake once per minute, on the minute, instead of polling.
+    // Wake on the minute instead of polling. Timers run on the monotonic clock,
+    // which stops during suspend, so no wait is longer than MAX_WAIT_MS: after
+    // a resume the label catches up within that time.
     let weak = label.downgrade();
     glib::MainContext::default().spawn_local(async move {
+        let mut last = String::new();
         loop {
-            let wait = until_next_minute(Local::now().timestamp_millis());
+            let wait = clock_wait(Local::now().timestamp_millis());
             glib::timeout_future(Duration::from_millis(wait)).await;
             let Some(label) = weak.upgrade() else { break };
-            label.set_markup(&label_markup());
+            ui::set_markup(&label, &mut last, label_markup());
         }
     });
 }
 
-/// Milliseconds from `now_ms` (Unix time) to the start of the next minute, at least 1.
-fn until_next_minute(now_ms: i64) -> u64 {
-    (60_000 - now_ms.rem_euclid(60_000)) as u64
+const MAX_WAIT_MS: u64 = 5_000;
+
+/// Milliseconds to sleep from `now_ms` (Unix time): until the next minute,
+/// capped at MAX_WAIT_MS, and at least 1.
+fn clock_wait(now_ms: i64) -> u64 {
+    ((60_000 - now_ms.rem_euclid(60_000)) as u64).min(MAX_WAIT_MS)
 }
 
 #[cfg(test)]
@@ -191,15 +198,16 @@ mod tests {
     }
 
     #[test]
-    fn until_next_minute_lands_on_the_minute() {
+    fn clock_wait_lands_on_the_minute_and_stays_short() {
         let cases = [
-            ("exactly on a minute waits a full minute", 120_000, 60_000),
-            ("one ms after waits the rest", 120_001, 59_999),
+            ("start of a minute is capped", 120_000, MAX_WAIT_MS),
+            ("far from the minute is capped", 120_001, MAX_WAIT_MS),
+            ("close to the minute lands on it", 177_500, 2_500),
             ("last ms of a minute waits one", 179_999, 1),
             ("before 1970 still positive", -1, 1),
         ];
         for (name, now, want) in cases {
-            assert_eq!(until_next_minute(now), want, "{name}");
+            assert_eq!(clock_wait(now), want, "{name}");
         }
     }
 
