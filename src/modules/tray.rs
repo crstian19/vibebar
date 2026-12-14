@@ -20,6 +20,18 @@ struct Icon {
     pixmaps: Vec<IconPixmap>,
 }
 
+impl Icon {
+    /// Applies a NewIcon update. system-tray sends `None` for a property it
+    /// could not fetch, so that keeps the old value instead of blanking it.
+    fn updated(&self, name: Option<String>, pixmaps: Option<Vec<IconPixmap>>) -> Self {
+        Self {
+            name: name.or_else(|| self.name.clone()),
+            theme_path: self.theme_path.clone(),
+            pixmaps: pixmaps.unwrap_or_else(|| self.pixmaps.clone()),
+        }
+    }
+}
+
 struct Item {
     icon: Arc<Icon>,
     visible: bool,
@@ -103,11 +115,7 @@ impl TrayBackend {
                             let Some(item) = items.get_mut(&id) else {
                                 return false;
                             };
-                            let icon = Icon {
-                                name: icon_name,
-                                theme_path: item.icon.theme_path.clone(),
-                                pixmaps: icon_pixmap.unwrap_or_default(),
-                            };
+                            let icon = item.icon.updated(icon_name, icon_pixmap);
                             if icon == *item.icon {
                                 return false;
                             }
@@ -418,6 +426,26 @@ mod tests {
         assert_eq!(choose_pixmap(&pixmaps, 256).unwrap().width, 128);
         pixmaps[1].pixels.pop();
         assert_eq!(choose_pixmap(&pixmaps, 18).unwrap().width, 48);
+    }
+
+    #[test]
+    fn icon_update_keeps_fields_it_did_not_receive() {
+        let pixmap = IconPixmap {
+            width: 1,
+            height: 1,
+            pixels: vec![0; 4],
+        };
+        let old = Icon {
+            name: Some("old".into()),
+            theme_path: Some("/t".into()),
+            pixmaps: vec![pixmap.clone()],
+        };
+        let kept = old.updated(None, None);
+        assert!(kept == old, "a failed fetch must not blank the icon");
+        let new = old.updated(Some("new".into()), Some(vec![]));
+        assert_eq!(new.name.as_deref(), Some("new"));
+        assert!(new.pixmaps.is_empty());
+        assert_eq!(new.theme_path.as_deref(), Some("/t"));
     }
 
     #[test]
