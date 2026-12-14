@@ -1,5 +1,7 @@
 # Repo Review Notes
 
+> This review is historical. The bar now uses a 24 px surface, shared data sources and an SNI-only tray. See the [README](../README.md) for current behavior.
+
 Date: 2026-04-29
 
 ## Summary

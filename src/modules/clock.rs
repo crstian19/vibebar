@@ -165,15 +165,21 @@ pub fn init(container: &gtk4::Box) {
     }
     button.add_controller(scroll);
 
-    let mut last = String::new();
-    glib::timeout_add_local(Duration::from_secs(10), move || {
-        let markup = label_markup();
-        if markup != last {
-            label.set_markup(&markup);
-            last = markup;
+    // Wake once per minute, on the minute, instead of polling.
+    let weak = label.downgrade();
+    glib::MainContext::default().spawn_local(async move {
+        loop {
+            let wait = until_next_minute(Local::now().timestamp_millis());
+            glib::timeout_future(Duration::from_millis(wait)).await;
+            let Some(label) = weak.upgrade() else { break };
+            label.set_markup(&label_markup());
         }
-        glib::ControlFlow::Continue
     });
+}
+
+/// Milliseconds from `now_ms` (Unix time) to the start of the next minute, at least 1.
+fn until_next_minute(now_ms: i64) -> u64 {
+    (60_000 - now_ms.rem_euclid(60_000)) as u64
 }
 
 #[cfg(test)]
@@ -182,6 +188,19 @@ mod tests {
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn until_next_minute_lands_on_the_minute() {
+        let cases = [
+            ("exactly on a minute waits a full minute", 120_000, 60_000),
+            ("one ms after waits the rest", 120_001, 59_999),
+            ("last ms of a minute waits one", 179_999, 1),
+            ("before 1970 still positive", -1, 1),
+        ];
+        for (name, now, want) in cases {
+            assert_eq!(until_next_minute(now), want, "{name}");
+        }
     }
 
     #[test]
