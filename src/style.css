@@ -172,18 +172,6 @@ window {
     transition: min-width 900ms linear;
 }
 
-/* --- Audio: shake on mute --- */
-.shake > box {
-    animation: shake 180ms ease-in-out;
-}
-
-@keyframes shake {
-    0%   { transform: rotate(0deg); }
-    30%  { transform: rotate(-6deg); }
-    70%  { transform: rotate(6deg); }
-    100% { transform: rotate(0deg); }
-}
-
 /* --- VPN states --- */
 #custom-vpn.exit,
 #custom-vpn.exit-warp {
@@ -336,4 +324,104 @@ popover.standard-popover.rising > contents {
     background-color: @brand2;
     border-radius: 6px;
     padding: 1px 6px;
+}
+
+/* --- Mixer card (audio module) --- */
+.mixer-head {
+    color: @mutedfg;
+    font-size: 10px;
+    font-weight: bold;
+    margin-top: 6px;
+}
+
+.sink-btn label {
+    color: @mutedfg;
+}
+
+.sink-btn.default label {
+    color: @foreground;
+}
+
+.sink-btn .sink-mark {
+    font-size: 10px;
+    color: @dim;
+}
+
+.sink-btn.default .sink-mark {
+    color: @brand2;
+}
+
+.level-mute {
+    all: unset;
+    min-width: 22px;
+    color: @brand2;
+    transition: color 160ms ease-out;
+}
+
+.level-row.muted .level-mute {
+    color: @dim;
+}
+
+.level-row.muted image {
+    opacity: 0.4;
+}
+
+.level-pct {
+    color: @mutedfg;
+    font-size: 11px;
+}
+
+.app-name {
+    color: @foreground;
+    font-size: 11px;
+}
+
+scale trough {
+    min-height: 4px;
+    border-radius: 2px;
+    background-color: rgba(255, 255, 255, 0.08);
+}
+
+scale highlight {
+    border-radius: 2px;
+    background-image: linear-gradient(90deg, @brand, @brand2);
+}
+
+.level-row.muted scale highlight {
+    background-image: none;
+    background-color: @dim;
+}
+
+scale slider {
+    min-width: 12px;
+    min-height: 12px;
+    margin: -4px;
+    border-radius: 6px;
+    background-color: #ffffff;
+    transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+scale slider:hover {
+    transform: scale(1.2);
+}
+
+/* --- Usage card (Claude + NaN) --- */
+.usage-name {
+    color: @foreground;
+    font-size: 11px;
+}
+
+.usage-pct {
+    color: @foreground;
+    font-size: 11px;
+    font-weight: bold;
+}
+
+.usage-detail {
+    color: @mutedfg;
+    font-size: 10px;
+}
+
+.usage-warn {
+    color: @brand3;
 }

@@ -1,7 +1,10 @@
 pub mod aqi;
+pub mod claude;
 pub mod clock;
 pub mod glow;
 pub mod media;
+pub mod mixer;
+pub mod nan;
 pub mod network;
 pub mod ping;
 pub mod pulseaudio;
@@ -9,6 +12,7 @@ pub mod scripts;
 pub mod system;
 pub mod tray;
 pub mod ui;
+pub mod usage_card;
 pub mod vpn;
 pub mod weather;
 pub mod workspaces;
