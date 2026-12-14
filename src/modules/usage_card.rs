@@ -93,11 +93,28 @@ pub struct UsageCard {
     nan_head: Label,
     credits: LimitRow,
     nan_note: Label,
+    /// NaN's own spot on the bar, shown only while Claude's button is hidden:
+    /// otherwise nothing on the bar would open the card.
+    nan_button: gtk4::Button,
+    nan_label: Label,
+}
+
+/// The NaN button stands in for Claude's only when Claude has nothing to show.
+fn nan_button_visible(claude_shown: bool, nan_shown: bool) -> bool {
+    !claude_shown && nan_shown
 }
 
 impl UsageCard {
     /// The card opens while the pointer is over `parent` (both modules' box).
-    pub fn new(parent: &impl IsA<gtk4::Widget>) -> Rc<Self> {
+    pub fn new(parent: &gtk4::Box) -> Rc<Self> {
+        let nan_label = Label::new(None);
+        nan_label.set_use_markup(true);
+        let nan_button = crate::modules::ui::empty_button();
+        nan_button.set_widget_name("nan");
+        nan_button.set_child(Some(&nan_label));
+        nan_button.set_visible(false);
+        parent.append(&nan_button);
+
         let popover = Popover::builder()
             .css_classes(vec![
                 "standard-popover".to_string(),
@@ -157,16 +174,41 @@ impl UsageCard {
             nan_head,
             credits,
             nan_note,
+            nan_button,
+            nan_label,
         })
+    }
+
+    fn place_nan_button(&self) {
+        // get_visible, not is_visible: the sections live in the popover, and
+        // is_visible is false for them whenever the card is closed.
+        self.nan_button.set_visible(nan_button_visible(
+            self.claude.get_visible(),
+            self.nan.get_visible(),
+        ));
+    }
+
+    /// NaN failed before any reading: show the reason alone.
+    pub fn set_nan_error(&self, error: &str) {
+        self.nan.set_visible(true);
+        self.nan_head.set_text("NAN");
+        self.credits.root.set_visible(false);
+        self.nan_note.set_text(error);
+        self.nan_note.set_visible(true);
+        self.nan_label
+            .set_markup("<span foreground='#ff4fa3'>\u{26a0}</span> NaN");
+        self.place_nan_button();
     }
 
     pub fn set_claude(&self, u: Option<&crate::modules::claude::Usage>) {
         let Some(u) = u else {
             self.claude.set_visible(false);
+            self.place_nan_button();
             return;
         };
         let now = Utc::now();
         self.claude.set_visible(true);
+        self.place_nan_button();
         self.claude_head.set_text(&if u.plan.is_empty() {
             "CLAUDE".to_string()
         } else {
@@ -225,11 +267,11 @@ impl UsageCard {
         if let Some(e) = end {
             detail += &format!(" · renews {}", when(e, now));
         }
-        self.credits.set(
-            nan::share(c, budget),
-            elapsed_pct(end, length, now),
-            &detail,
-        );
+        let share = nan::share(c, budget);
+        self.credits.set(share, elapsed_pct(end, length, now), &detail);
+        self.credits.root.set_visible(true);
+        self.nan_label.set_text(&format!("NaN {share:.0}%"));
+        self.place_nan_button();
         let note = match (c.frozen, error) {
             (true, _) => Some("Credits are frozen".to_string()),
             (_, Some(e)) => Some(e.to_string()),
@@ -246,6 +288,14 @@ mod tests {
 
     fn at(s: &str) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn nan_button_only_stands_in_for_a_hidden_claude() {
+        assert!(nan_button_visible(false, true));
+        assert!(!nan_button_visible(true, true));
+        assert!(!nan_button_visible(false, false));
+        assert!(!nan_button_visible(true, false));
     }
 
     #[test]
