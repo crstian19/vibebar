@@ -1,6 +1,8 @@
 //! Actions other programs can ask of the bar, for the compositor's key binds:
 //! `gapplication action me.crstian.vibebar volume-up`.
 use crate::modules::brightness::Brightness;
+use crate::modules::launcher::Launcher;
+use crate::modules::notifications::View;
 use crate::modules::osd::{Kind, Osd};
 use crate::modules::power_menu::PowerMenu;
 use crate::modules::{workspaces, wpctl};
@@ -14,6 +16,8 @@ pub struct Output {
     pub name: Option<String>,
     pub osd: Rc<Osd>,
     pub power: PowerMenu,
+    pub launcher: Rc<Launcher>,
+    pub notifications: Option<Rc<View>>,
 }
 
 #[derive(Default)]
@@ -95,6 +99,20 @@ impl Controls {
                 }),
             );
         }
+        add(
+            "launcher",
+            Box::new(|c| c.on_focused(|o| o.launcher.toggle())),
+        );
+        add(
+            "notifications",
+            Box::new(|c| {
+                c.on_focused(|o| {
+                    if let Some(view) = &o.notifications {
+                        view.toggle();
+                    }
+                });
+            }),
+        );
         add(
             "power-menu",
             Box::new(|c| c.on_focused(|o| o.power.toggle())),

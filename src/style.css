@@ -658,3 +658,83 @@ scale slider:hover {
     background-color: rgba(255, 79, 163, 0.45);
     color: #ffffff;
 }
+
+/* --- Launcher and notifications --- */
+.launch-entry {
+    min-height: 40px;
+    margin-bottom: 6px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 14px;
+    outline: none;
+    box-shadow: none;
+    font-size: 14px;
+    color: @foreground;
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.launch-entry image {
+    margin-right: 10px;
+    color: @mutedfg;
+}
+
+.launch-row {
+    all: unset;
+    padding: 6px 12px;
+    border-radius: 12px;
+    color: @foreground;
+}
+
+.launch-row:hover {
+    background-color: rgba(255, 255, 255, 0.07);
+}
+
+.launch-row.on {
+    background-color: rgba(122, 92, 255, 0.35);
+}
+
+.launch-name {
+    font-size: 13px;
+}
+
+.note-app {
+    font-size: 10px;
+    color: @mutedfg;
+}
+
+.note-body {
+    font-size: 12px;
+    color: #c3c3d4;
+}
+
+.note.critical {
+    background-color: rgba(255, 79, 163, 0.18);
+}
+
+.note-picture {
+    border-radius: 8px;
+}
+
+.note-bell {
+    font-size: 18px;
+    color: #3dd6ff;
+}
+
+.note-dismiss {
+    all: unset;
+    min-width: 22px;
+    min-height: 22px;
+    border-radius: 11px;
+    font-size: 11px;
+    color: @mutedfg;
+}
+
+.note-dismiss:hover {
+    color: @foreground;
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+.note-button {
+    padding: 5px 12px;
+    font-size: 11px;
+}

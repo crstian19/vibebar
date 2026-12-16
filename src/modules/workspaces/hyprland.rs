@@ -249,9 +249,16 @@ fn read_workspaces() -> Option<Vec<Workspace>> {
 
 /// Output that has the focus.
 pub(super) fn focused_output() -> Option<String> {
-    let reply = send_command("j/activeworkspace").ok()?;
-    let reply: serde_json::Value = serde_json::from_str(&reply).ok()?;
-    Some(reply.get("monitor")?.as_str()?.to_string())
+    Some(active_workspace()?.get("monitor")?.as_str()?.to_string())
+}
+
+/// Whether a window covers the whole focused output.
+pub(super) fn is_fullscreen() -> bool {
+    active_workspace().is_some_and(|w| w.get("hasfullscreen") == Some(&true.into()))
+}
+
+fn active_workspace() -> Option<serde_json::Value> {
+    serde_json::from_str(&send_command("j/activeworkspace").ok()?).ok()
 }
 
 fn send_command(command: &str) -> Result<String, String> {

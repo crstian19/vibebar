@@ -24,6 +24,7 @@ fn create_window(
     monitor: &gdk4::Monitor,
     sources: &modules::Sources,
     controls: &std::rc::Rc<modules::controls::Controls>,
+    hub: Option<&std::rc::Rc<modules::notifications::Hub>>,
 ) {
     let window = ApplicationWindow::builder()
         .application(app)
@@ -227,17 +228,26 @@ fn create_window(
         modules::tray::init(&tray_pill, backend);
     }
 
-    let power = modules::power_menu::PowerMenu::new(&pill(&right), &panels);
     let name = monitor.connector().map(|c| c.to_string());
+    let last_pill = pill(&right);
+    let notifications =
+        hub.map(|hub| modules::notifications::View::add(hub, name.clone(), &last_pill, &panels));
+    let power = modules::power_menu::PowerMenu::new(&last_pill, &panels);
+    let launcher = modules::launcher::Launcher::new(&panels, &center);
     controls.add(modules::controls::Output {
         name: name.clone(),
         osd,
         power,
+        launcher,
+        notifications,
     });
 
     // Modules hold the panel weakly; the bar's window owns it.
-    let controls = controls.clone();
+    let (controls, hub) = (controls.clone(), hub.cloned());
     window.connect_destroy(move |_| {
+        if let Some(hub) = &hub {
+            hub.remove(name.as_deref());
+        }
         controls.remove(name.as_deref());
         panels.close_window();
     });
@@ -299,6 +309,8 @@ fn main() {
             let brightness = sources.laptop.as_ref().and_then(|l| l.brightness.as_ref());
             controls.install(app, brightness);
 
+            let hub = modules::notifications::Hub::start();
+
             // Create window for each monitor
             let monitors = display.monitors();
             for i in 0..monitors.n_items() {
@@ -306,7 +318,7 @@ fn main() {
                     .item(i)
                     .and_then(|m| m.downcast::<gdk4::Monitor>().ok())
                 {
-                    create_window(app, &monitor, sources, &controls);
+                    create_window(app, &monitor, sources, &controls, hub.as_ref());
                 }
             }
         }

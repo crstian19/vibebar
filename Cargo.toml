@@ -26,6 +26,8 @@ libc = "0.2"
 nix = { version = "0.32", features = ["fs", "process", "inotify", "signal", "net"] }
 cairo-rs = "0.22"
 mpris = "2.1"
+gio-unix = { version = "0.22", features = ["v2_58"] }
+gdk-pixbuf = "0.22"
 
 [dev-dependencies]
 proptest = "1"

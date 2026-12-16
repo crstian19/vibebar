@@ -6,13 +6,14 @@
 //! spring moves: a closed or settled panel costs nothing. The surface keeps one
 //! size, so an animation never reconfigures it or lays its content out again.
 use crate::modules::glow::{self, BRAND, BRAND2, BRAND3};
+use crate::modules::workspaces;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{gdk, graphene, gsk};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Corner radius of the panel and of the curves that join it to the bar.
 const RADIUS: f64 = 18.0;
@@ -511,14 +512,28 @@ impl Page {
     pub fn is_shown(&self) -> bool {
         self.0.is_mapped()
     }
+
+    pub fn on_hidden(&self, run: impl Fn() + 'static) {
+        self.0.connect_unmap(move |_| run());
+    }
 }
 
 /// The panel of one output. Modules register their content with `attach`.
 pub struct Surface {
     window: gtk4::Window,
     view: PanelView,
-    /// Module whose panel is open.
-    active: RefCell<Option<gtk4::Widget>>,
+    /// Module whose panel is open, and that panel.
+    active: RefCell<Option<(gtk4::Widget, gtk4::Widget)>>,
+    /// Opened from a key: the pointer going by does not close or change it.
+    pinned: Cell<bool>,
+    /// When what is only flashed has to go.
+    flash_end: Cell<Option<Instant>>,
+    /// The pointer is on the panel.
+    hovered: Cell<bool>,
+    /// Sent away on purpose: the pointer does not bring it back.
+    dismissed: Cell<bool>,
+    /// Runs each time nothing is left on screen.
+    free: RefCell<Option<Box<dyn Fn()>>>,
     /// Open and close timers hold a ticket; a newer one voids them.
     ticket: Cell<u64>,
 }
@@ -548,6 +563,11 @@ impl Surface {
             window,
             view,
             active: RefCell::default(),
+            pinned: Cell::new(false),
+            flash_end: Cell::new(None),
+            hovered: Cell::new(false),
+            dismissed: Cell::new(false),
+            free: RefCell::default(),
             ticket: Cell::new(0),
         });
         let weak = Rc::downgrade(&surface);
@@ -560,6 +580,10 @@ impl Surface {
                 {
                     s.window.set_visible(false);
                     s.view.reset();
+                    s.hovered.set(false);
+                    if let Some(free) = s.free.borrow().as_ref() {
+                        free();
+                    }
                 }
             });
         }));
@@ -568,13 +592,15 @@ impl Surface {
         let weak = Rc::downgrade(&surface);
         motion.connect_enter(move |_, _, _| {
             if let Some(s) = weak.upgrade() {
+                s.hovered.set(true);
                 s.reopen();
             }
         });
         let weak = Rc::downgrade(&surface);
         motion.connect_leave(move |_| {
             if let Some(s) = weak.upgrade() {
-                s.close_soon();
+                s.hovered.set(false);
+                s.pointer_left();
             }
         });
         surface.window.add_controller(motion);
@@ -609,9 +635,68 @@ impl Surface {
         if self.active.borrow().is_some() {
             return;
         }
+        let held = self.is_hovered(page);
+        self.stand();
+        self.dismissed.set(false);
+        self.flash_end.set(Some(Instant::now() + time));
         self.view.show_page(&page.0, anchor);
         self.window.set_visible(true);
-        self.close_after(time);
+        if held {
+            self.issue();
+        } else {
+            self.close_after(time);
+        }
+    }
+
+    /// Takes `page` away if it is what is on screen.
+    pub fn hide(&self, page: &Page) {
+        let current = self.view.imp().page.borrow();
+        let shown = current.as_ref().is_some_and(|p| p.content == page.0);
+        drop(current);
+        let other = self.active.borrow().as_ref().is_some_and(|a| a.1 != page.0);
+        if shown && !other && !self.view.imp().closing.get() {
+            self.dismiss();
+        }
+    }
+
+    /// The pointer is on `page`.
+    pub fn is_hovered(&self, page: &Page) -> bool {
+        self.hovered.get() && page.is_shown() && page.0.can_target()
+    }
+
+    /// `free` runs each time the panel has closed and nothing is on screen.
+    pub fn on_free(&self, free: impl Fn() + 'static) {
+        self.free.replace(Some(Box::new(free)));
+    }
+
+    /// Where the panel stands: on the bar, or on the output's edge and above
+    /// everything when a full screen window covers the bar.
+    fn stand(&self) {
+        if self.window.is_visible() {
+            return;
+        }
+        let covered = workspaces::is_fullscreen();
+        let (layer, zone, margin) = if covered {
+            (Layer::Overlay, -1, 0)
+        } else {
+            (Layer::Top, 0, -(RAIL as i32))
+        };
+        self.window.set_layer(layer);
+        self.window.set_exclusive_zone(zone);
+        self.window.set_margin(Edge::Bottom, margin);
+    }
+
+    /// The pointer left the panel or a module.
+    fn pointer_left(self: &Rc<Self>) {
+        if self.pinned.get() {
+            return;
+        }
+        let left = self
+            .flash_end
+            .get()
+            .filter(|_| self.active.borrow().is_none())
+            .map(|end| end.saturating_duration_since(Instant::now()));
+        self.close_after(left.unwrap_or(GRACE).max(GRACE));
     }
 
     /// Opens `page` with the keyboard on `first`, or closes it.
@@ -622,12 +707,13 @@ impl Surface {
         first: &impl IsA<gtk4::Widget>,
     ) {
         self.issue();
-        if self.is_open(anchor) {
-            self.close();
+        if self.is_open(&page.0) {
+            self.dismiss();
             return;
         }
-        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
         self.open(anchor, &page.0);
+        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
+        self.pinned.set(true);
         first.grab_focus();
         // Opened from a key: show which button Enter would press.
         self.window.set_focus_visible(true);
@@ -636,6 +722,7 @@ impl Surface {
     /// Closes whatever is open.
     pub fn dismiss(&self) {
         self.issue();
+        self.dismissed.set(true);
         self.close();
     }
 
@@ -656,7 +743,7 @@ impl Surface {
             let (surface, page) = (Rc::downgrade(self), page.downgrade());
             move |anchor: &gtk4::Widget| {
                 if let (Some(s), Some(page)) = (surface.upgrade(), page.upgrade()) {
-                    if !s.is_open(anchor) {
+                    if !s.is_open(&page) {
                         before();
                     }
                     s.open(anchor, &page);
@@ -671,6 +758,9 @@ impl Surface {
             let (Some(s), Some(anchor)) = (weak.upgrade(), target.upgrade()) else {
                 return;
             };
+            if s.pinned.get() {
+                return;
+            }
             if s.active.borrow().is_some() {
                 s.issue();
                 show(&anchor);
@@ -691,7 +781,7 @@ impl Surface {
         let weak = Rc::downgrade(self);
         motion.connect_leave(move |_| {
             if let Some(s) = weak.upgrade() {
-                s.close_soon();
+                s.pointer_left();
             }
         });
         anchor.add_controller(motion);
@@ -699,11 +789,11 @@ impl Surface {
         if how == Open::Click
             && let Some(button) = anchor.downcast_ref::<gtk4::Button>()
         {
-            let weak = Rc::downgrade(self);
+            let (weak, target) = (Rc::downgrade(self), page.downgrade());
             button.connect_clicked(move |button| {
                 let Some(s) = weak.upgrade() else { return };
                 s.issue();
-                if s.is_open(button.upcast_ref()) {
+                if target.upgrade().is_some_and(|p| s.is_open(&p)) {
                     s.close();
                 } else {
                     open(button.upcast_ref());
@@ -723,22 +813,27 @@ impl Surface {
         self.ticket.get()
     }
 
-    fn is_open(&self, anchor: &gtk4::Widget) -> bool {
-        self.active.borrow().as_ref() == Some(anchor)
+    fn is_open(&self, page: &gtk4::Widget) -> bool {
+        self.active.borrow().as_ref().is_some_and(|a| a.1 == *page)
     }
 
-    fn set_active(&self, anchor: Option<&gtk4::Widget>) {
-        let previous = self.active.replace(anchor.cloned());
-        if let Some(previous) = previous {
+    fn set_active(&self, open: Option<(&gtk4::Widget, &gtk4::Widget)>) {
+        self.pinned.set(false);
+        self.flash_end.set(None);
+        self.window.set_keyboard_mode(KeyboardMode::None);
+        let next = open.map(|(anchor, page)| (anchor.clone(), page.clone()));
+        if let Some((previous, _)) = self.active.replace(next) {
             previous.remove_css_class("panel-open");
         }
-        if let Some(anchor) = anchor {
+        if let Some((anchor, _)) = open {
             anchor.add_css_class("panel-open");
         }
     }
 
     fn open(&self, anchor: &gtk4::Widget, page: &gtk4::Widget) {
-        self.set_active(Some(anchor));
+        self.stand();
+        self.dismissed.set(false);
+        self.set_active(Some((anchor, page)));
         self.view.show_page(page, anchor);
         self.window.set_visible(true);
     }
@@ -746,6 +841,9 @@ impl Surface {
     /// The pointer reached the panel: void a pending close, or bring the panel
     /// back if it was already leaving.
     fn reopen(&self) {
+        if self.dismissed.get() {
+            return;
+        }
         self.issue();
         if !self.view.imp().closing.get() {
             return;
@@ -764,14 +862,9 @@ impl Surface {
 
     fn close(&self) {
         self.set_active(None);
-        self.window.set_keyboard_mode(KeyboardMode::None);
         if self.window.is_visible() {
             self.view.retract();
         }
-    }
-
-    fn close_soon(self: &Rc<Self>) {
-        self.close_after(GRACE);
     }
 
     fn close_after(self: &Rc<Self>, time: Duration) {

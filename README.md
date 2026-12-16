@@ -57,8 +57,27 @@ hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("gapplication action me.crstian.
 ```
 
 Actions: `volume-up`, `volume-down`, `volume-mute`, `mic-mute`, `brightness-up`,
-`brightness-down` (only with a backlight) and `power-menu`. They act on the
+`brightness-down` (only with a backlight), `power-menu`, `launcher` and
+`notifications`. They act on the
 focused output.
+
+### Launcher
+
+`launcher` opens it with the keyboard on it: type, arrows or Tab, Enter, Escape.
+Order is by match first and by use second (`~/.local/state/vibebar/launches.json`).
+Console applications open in `$TERMINAL`, or the first of ghostty, foot, kitty and
+alacritty that is installed.
+
+### Notifications
+
+`VIBEBAR_NOTIFICATIONS=1` makes the bar the notification server
+(`org.freedesktop.Notifications`) and adds a bell: click for the list, right click
+for do not disturb (critical ones still show). Do not start swaync or dunst as
+well, but leave one installed: while the bar is not running D-Bus starts it for the
+next notification, and the bar stops it and takes over when it comes back. The list
+lives in memory and is lost when the bar restarts.
+
+Over a full screen window all of these show on the edge of the output.
 
 ## Running
 
