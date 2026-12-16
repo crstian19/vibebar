@@ -6,7 +6,7 @@
 //! `pactl`, throttled while dragging.
 use crate::modules::glow::{self, Tween};
 use gtk4::prelude::*;
-use gtk4::{Align, Label, Orientation, Popover, PositionType, Scale};
+use gtk4::{Align, Label, Orientation, Scale};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -253,7 +253,7 @@ fn heading(text: &str) -> Label {
 }
 
 pub struct MixerCard {
-    pub popover: Popover,
+    pub body: gtk4::Box,
     sinks: gtk4::Box,
     sink_key: RefCell<Vec<(String, String, bool)>>,
     output: LevelRow,
@@ -274,21 +274,9 @@ struct AppRow {
 }
 
 impl MixerCard {
-    pub fn new(parent: &impl IsA<gtk4::Widget>) -> Rc<Self> {
-        let popover = Popover::builder()
-            .css_classes(vec![
-                "standard-popover".to_string(),
-                "mixer-popover".to_string(),
-            ])
-            .position(PositionType::Top)
-            .has_arrow(false)
-            .autohide(true)
-            .build();
-        popover.set_parent(parent);
-        crate::modules::press::mark_open(&popover);
+    pub fn new() -> Rc<Self> {
         let body = gtk4::Box::new(Orientation::Vertical, 6);
         body.set_size_request(320, -1);
-        crate::modules::motion::card(&popover, &body);
 
         body.append(&heading("OUTPUT"));
         let sinks = gtk4::Box::new(Orientation::Vertical, 0);
@@ -310,7 +298,7 @@ impl MixerCard {
         body.append(&apps);
 
         Rc::new(MixerCard {
-            popover,
+            body,
             sinks,
             sink_key: RefCell::new(Vec::new()),
             output,

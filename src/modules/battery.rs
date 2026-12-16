@@ -155,7 +155,7 @@ pub fn read(dirs: &[PathBuf]) -> Option<Battery> {
     })
 }
 
-fn color(b: &Battery) -> (f64, f64, f64) {
+pub fn color(b: &Battery) -> (f64, f64, f64) {
     match b.status {
         Status::Charging | Status::Plugged => GREEN,
         // Purple down to half, then through orange to pink when nearly empty.
@@ -185,26 +185,30 @@ fn class(b: &Battery) -> &'static str {
     }
 }
 
-fn tooltip(b: &Battery) -> String {
-    let status = match b.status {
+pub fn status_text(b: &Battery) -> &'static str {
+    match b.status {
         Status::Charging => "Charging",
         Status::Discharging => "On battery",
         Status::Plugged => "Plugged in, not charging",
         Status::Unknown => "Battery",
-    };
-    let mut lines = vec![format!("{status} · {}%", b.percent)];
+    }
+}
+
+/// Time to empty or full, and the draw, when known.
+pub fn detail_text(b: &Battery) -> String {
+    let mut parts = Vec::new();
     if let Some(m) = b.minutes {
         let goal = if b.status == Status::Charging {
             "until full"
         } else {
             "left"
         };
-        lines.push(format!("{}h {:02}min {goal}", m / 60, m % 60));
+        parts.push(format!("{}h {:02}min {goal}", m / 60, m % 60));
     }
     if b.watts >= 0.5 {
-        lines.push(format!("{:.1} W", b.watts));
+        parts.push(format!("{:.1} W", b.watts));
     }
-    lines.join("\n")
+    parts.join(" · ")
 }
 
 pub fn start(dirs: Vec<PathBuf>) -> watch::Receiver<Option<Battery>> {
@@ -223,7 +227,11 @@ pub fn start(dirs: Vec<PathBuf>) -> watch::Receiver<Option<Battery>> {
 }
 
 /// `compact` drops the meter; the icon shows the level too.
-pub fn init(container: &gtk4::Box, state: &watch::Receiver<Option<Battery>>, compact: bool) {
+pub fn init(
+    container: &gtk4::Box,
+    state: &watch::Receiver<Option<Battery>>,
+    compact: bool,
+) -> gtk4::Button {
     let label = gtk4::Label::new(None);
     label.set_use_markup(true);
     let meter = Meter::new(24);
@@ -251,9 +259,9 @@ pub fn init(container: &gtk4::Box, state: &watch::Receiver<Option<Battery>>, com
             b.percent
         );
         ui::set_markup(&label, &mut cache, markup);
-        btn.set_tooltip_text(Some(&tooltip(b)));
         ui::swap_class(btn, &mut state_class, class(b));
     });
+    btn
 }
 
 #[cfg(test)]
@@ -401,23 +409,25 @@ mod tests {
     }
 
     #[test]
-    fn tooltip_says_what_the_time_means() {
+    fn text_says_what_the_time_means() {
         let mut b = Battery {
             percent: 84,
             status: Status::Discharging,
             watts: 7.37,
             minutes: Some(65),
         };
-        assert_eq!(tooltip(&b), "On battery · 84%\n1h 05min left\n7.4 W");
+        assert_eq!(status_text(&b), "On battery");
+        assert_eq!(detail_text(&b), "1h 05min left · 7.4 W");
         b.status = Status::Charging;
-        assert!(tooltip(&b).contains("1h 05min until full"));
+        assert!(detail_text(&b).contains("1h 05min until full"));
         b = Battery {
             status: Status::Plugged,
             watts: 0.0,
             minutes: None,
             ..b
         };
-        assert_eq!(tooltip(&b), "Plugged in, not charging · 84%");
+        assert_eq!(status_text(&b), "Plugged in, not charging");
+        assert_eq!(detail_text(&b), "");
     }
 
     proptest! {
@@ -440,7 +450,7 @@ mod tests {
                 prop_assert!(b.percent <= 100);
                 prop_assert!(b.watts.is_finite() && b.watts >= 0.0);
                 prop_assert!(b.minutes != Some(0) || b.watts >= 0.5);
-                let _ = (tooltip(&b), icon(&b), color(&b), class(&b));
+                let _ = (status_text(&b), detail_text(&b), icon(&b), color(&b), class(&b));
             }
         }
     }

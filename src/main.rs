@@ -86,9 +86,14 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     right_spacer.set_hexpand(true);
     right.append(&right_spacer);
 
-    // Brand rail on top, bar content below. The gradient drifts in steps
-    // (VIBEBAR_RAIL=static keeps it still).
-    let animate_rail = std::env::var("VIBEBAR_RAIL").as_deref() != Ok("static");
+    // Brand rail on top, bar content below. The gradient drifts in steps, which
+    // is most of what the bar costs (2.8 % of a core against 0.3 % on a
+    // Framework 13), so a laptop keeps it still. VIBEBAR_RAIL=live|static decides.
+    let animate_rail = match std::env::var("VIBEBAR_RAIL").as_deref() {
+        Ok("static") => false,
+        Ok("live") => true,
+        _ => sources.laptop.is_none(),
+    };
     let rail = modules::glow::rail(animate_rail);
     let column = Box::new(Orientation::Vertical, 0);
     column.set_widget_name("bar");
@@ -102,12 +107,14 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     // Limit input to the bar itself, even if the compositor allocates extra surface height.
     window.connect_realize(|w| {
         if let Some(surface) = w.surface() {
-            let input_y = (w.allocated_height() - BAR_HEIGHT).max(0);
+            let input_y = (w.height() - BAR_HEIGHT).max(0);
             let rect = cairo::RectangleInt::new(0, input_y, INPUT_REGION_WIDTH, BAR_HEIGHT);
             let region = cairo::Region::create_rectangle(&rect);
             surface.set_input_region(Some(&region));
         }
     });
+
+    let panels = modules::surface::Surface::new(app, monitor);
 
     // Same layout as the old Waybar config.
     use modules::scripts::{self, Script};
@@ -194,28 +201,41 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     // Claude on the bar; its hover card also carries NaN's credits.
     let usage = Box::new(Orientation::Horizontal, 0);
     info_pill.append(&usage);
-    let usage_card = modules::usage_card::UsageCard::new(&usage);
+    let usage_card = modules::usage_card::UsageCard::new(&usage, &panels);
     modules::claude::init(&usage, usage_card.clone(), compact);
     modules::nan::init(usage_card);
     let net_pill = pill(&right);
-    modules::pulseaudio::init(&net_pill);
+    modules::pulseaudio::init(&net_pill, &panels);
     modules::vpn::init(&net_pill);
     modules::network::init(&net_pill, &sources.network, compact);
     if let Some(laptop) = &sources.laptop {
-        laptop.init(&pill(&right), compact);
+        laptop.init(&pill(&right), &panels, compact);
     }
     let clock_pill = pill(&right);
-    modules::clock::init(&clock_pill);
+    modules::clock::init(&clock_pill, &panels);
 
     if let Some(backend) = &sources.tray {
         let tray_pill = pill(&right);
         modules::tray::init(&tray_pill, backend);
     }
 
+    // Modules hold the panel weakly; the bar's window owns it.
+    window.connect_destroy(move |_| panels.close_window());
+
     window.present();
 }
 
+/// On laptops GTK's Vulkan renderer took 17 ms per panel frame where OpenGL took
+/// 8.5 ms with half the CPU (Intel Panther Lake, 120 Hz). A value already set wins.
+fn pick_renderer() {
+    if std::env::var_os("GSK_RENDERER").is_none() && modules::is_laptop() {
+        // SAFETY: first thing in main, no other thread exists yet.
+        unsafe { std::env::set_var("GSK_RENDERER", "gl") };
+    }
+}
+
 fn main() {
+    pick_renderer();
     // Set the mask before GTK or Tokio can spawn threads: all threads must
     // inherit it so SIGUSR2 is consumed by sigwait instead of terminating us.
     let mut restart_signal = nix::sys::signal::SigSet::empty();
@@ -254,7 +274,7 @@ fn main() {
         // Load CSS once
         let provider = gtk4::CssProvider::new();
         // Load the user's restored style.css
-        provider.load_from_data(include_str!("style.css"));
+        provider.load_from_string(include_str!("style.css"));
 
         let sources = sources.get_or_init(modules::Sources::new);
 

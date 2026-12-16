@@ -2,6 +2,7 @@
 //! Left click opens the mixer card, middle cycles the output, right mutes the
 //! mic, scroll changes the volume by 5 %.
 use crate::modules::mixer::{self, App, Device, Mixer, MixerCard};
+use crate::modules::surface::{Open, Surface};
 use crate::modules::{ui, wpctl};
 use gtk4::prelude::*;
 use gtk4::{EventControllerScroll, EventControllerScrollFlags};
@@ -67,7 +68,7 @@ pub fn view(a: &Audio) -> String {
     format!("<span foreground='{color}'>{icon}{bt}</span> {level}{mic}")
 }
 
-pub fn init(container: &gtk4::Box) {
+pub fn init(container: &gtk4::Box, surface: &Rc<Surface>) {
     let label = gtk4::Label::new(None);
     label.set_use_markup(true);
     // Slider that unfolds on hover or scroll and folds back after a moment.
@@ -102,32 +103,8 @@ pub fn init(container: &gtk4::Box) {
         }
         glib::Propagation::Stop
     });
-    let card = MixerCard::new(&btn);
-    // A click on the button while the card is open first closes it (autohide);
-    // without this the same click would open it again at once.
-    // So the guard only swallows the click whose press closed the card, the
-    // close time is compared with the time of this click's own press.
-    let guard = Rc::new(ClickGuard::default());
-    {
-        let guard = guard.clone();
-        card.popover
-            .connect_closed(move |_| guard.closed(std::time::Instant::now()));
-    }
-    {
-        let guard = guard.clone();
-        let press = gtk4::GestureClick::new();
-        press.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        press.connect_pressed(move |_, _, _, _| guard.pressed(std::time::Instant::now()));
-        btn.add_controller(press);
-    }
-    {
-        let card = card.clone();
-        btn.connect_clicked(move |_| {
-            if guard.should_open() && !card.popover.is_visible() {
-                card.popover.popup();
-            }
-        });
-    }
+    let card = MixerCard::new();
+    surface.attach(&btn, &card.body, Open::Click, || {});
     ui::on_extra_clicks(
         &btn,
         Some(Box::new(|| {
@@ -144,12 +121,6 @@ pub fn init(container: &gtk4::Box) {
         while let Some(state) = rx.recv().await {
             card.update(&state.mixer);
             let a = state.audio;
-            btn.set_tooltip_text(Some(&format!(
-                "{} {}%\n{}",
-                a.description,
-                a.volume,
-                if a.mic_muted { "Mic muted" } else { "Mic on" }
-            )));
             meter.set(0.0, if a.muted { 0.0 } else { a.volume as f64 });
             ui::set_markup(&label, &mut cache, view(&a));
         }
@@ -328,88 +299,6 @@ fn connect_once(tx: &tokio::sync::mpsc::UnboundedSender<State>) {
     loop {
         if mainloop.iterate(true).is_error() || !context.borrow().get_state().is_good() {
             break;
-        }
-    }
-}
-
-/// Whether the card was closed by the press that started this click (autohide
-/// closes it on press, then the release would reopen it). `pressed` is None for
-/// a keyboard activation.
-fn closed_by_press(
-    closed: Option<std::time::Instant>,
-    pressed: Option<std::time::Instant>,
-) -> bool {
-    let slack = std::time::Duration::from_millis(50);
-    match (closed, pressed) {
-        (Some(closed), Some(pressed)) => closed + slack >= pressed,
-        _ => false,
-    }
-}
-
-/// Remembers the last close and the press of the click in progress.
-#[derive(Default)]
-struct ClickGuard {
-    closed: std::cell::Cell<Option<std::time::Instant>>,
-    pressed: std::cell::Cell<Option<std::time::Instant>>,
-}
-
-impl ClickGuard {
-    fn closed(&self, at: std::time::Instant) {
-        self.closed.set(Some(at));
-    }
-
-    fn pressed(&self, at: std::time::Instant) {
-        self.pressed.set(Some(at));
-    }
-
-    /// Called on every activation. The press is used up here, so a keyboard
-    /// activation (no press of its own) is never judged by an old mouse press.
-    fn should_open(&self) -> bool {
-        !closed_by_press(self.closed.get(), self.pressed.take())
-    }
-}
-
-#[cfg(test)]
-mod guard_tests {
-    use super::ClickGuard;
-
-    #[test]
-    fn keyboard_activation_after_a_swallowed_click_opens() {
-        let t = std::time::Instant::now();
-        let ms = std::time::Duration::from_millis;
-        let guard = ClickGuard::default();
-        // A mouse press closes the open card: that click is swallowed.
-        guard.pressed(t);
-        guard.closed(t + ms(5));
-        assert!(!guard.should_open());
-        // Enter or Space later has no press of its own: it must open.
-        assert!(guard.should_open());
-    }
-}
-
-#[cfg(test)]
-mod click_tests {
-    use super::closed_by_press;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn closed_by_press_cases() {
-        let t = Instant::now();
-        let ms = Duration::from_millis;
-        let cases = [
-            ("press that closed the card", Some(t + ms(5)), Some(t), true),
-            (
-                "close just before the press",
-                Some(t),
-                Some(t + ms(20)),
-                true,
-            ),
-            ("card closed long before", Some(t), Some(t + ms(500)), false),
-            ("keyboard after a close", Some(t + ms(900)), None, false),
-            ("never closed", None, Some(t), false),
-        ];
-        for (name, closed, pressed, want) in cases {
-            assert_eq!(closed_by_press(closed, pressed), want, "{name}");
         }
     }
 }

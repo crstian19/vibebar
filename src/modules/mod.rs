@@ -10,10 +10,12 @@ pub mod motion;
 pub mod nan;
 pub mod network;
 pub mod ping;
+pub mod power_panel;
 pub mod power_profile;
 pub mod press;
 pub mod pulseaudio;
 pub mod scripts;
+pub mod surface;
 pub mod system;
 pub mod tray;
 pub mod ui;
@@ -48,8 +50,16 @@ impl Laptop {
         })
     }
 
-    pub fn init(&self, container: &gtk4::Box, compact: bool) {
-        battery::init(container, &self.battery, compact);
+    pub fn init(
+        &self,
+        container: &gtk4::Box,
+        surface: &std::rc::Rc<surface::Surface>,
+        compact: bool,
+    ) {
+        let button = battery::init(container, &self.battery, compact);
+        let panel =
+            power_panel::PowerPanel::new(&self.battery, self.brightness.as_ref(), &self.profile);
+        surface.attach(&button, &panel.body, surface::Open::Hover, panel.replay());
         if let Some(brightness) = &self.brightness {
             brightness::init(container, brightness);
         }
@@ -65,6 +75,10 @@ impl Sources {
             laptop: Laptop::start(&sys_root()),
         }
     }
+}
+
+pub fn is_laptop() -> bool {
+    !battery::find(&sys_root()).is_empty()
 }
 
 /// `/sys`, or a fake tree to try the laptop modules on a desktop.

@@ -23,7 +23,7 @@ pub fn ease_out_back(t: f64) -> f64 {
     1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
 }
 
-fn mix(a: (f64, f64, f64), b: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
+pub fn mix(a: (f64, f64, f64), b: (f64, f64, f64), t: f64) -> (f64, f64, f64) {
     (
         a.0 + (b.0 - a.0) * t,
         a.1 + (b.1 - a.1) * t,
@@ -304,6 +304,15 @@ pub fn rail_phase(step: u64) -> f64 {
     (step as f64 / (RAIL_FPS as f64 * RAIL_PERIOD_S)).fract()
 }
 
+thread_local! {
+    static RAIL_OFFSET: Cell<f64> = const { Cell::new(0.0) };
+}
+
+/// Where the rail pattern is now (0..1), so a panel's outline can match it.
+pub fn rail_offset() -> f64 {
+    RAIL_OFFSET.get()
+}
+
 /// 2 px rail with the blog's cyan → purple → pink gradient, repeating, that
 /// drifts sideways `RAIL_FPS` times per second when `animate` is set.
 pub fn rail(animate: bool) -> DrawingArea {
@@ -339,6 +348,7 @@ pub fn rail(animate: bool) -> DrawingArea {
                     return glib::ControlFlow::Break;
                 };
                 step.set(step.get().wrapping_add(1));
+                RAIL_OFFSET.set(rail_phase(step.get()));
                 area.queue_draw();
                 glib::ControlFlow::Continue
             },

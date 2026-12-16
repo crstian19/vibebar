@@ -14,7 +14,7 @@
 * {
     border: none;
     border-radius: 0;
-    font-family: "JetBrains Mono", "Font Awesome 7 Free Solid", "Font Awesome 7 Free", "Font Awesome 7 Brands", "Noto Color Emoji";
+    font-family: "JetBrains Mono", "JetBrainsMono Nerd Font", "Font Awesome 7 Free Solid", "Font Awesome 7 Free", "Font Awesome 7 Brands", "Noto Color Emoji";
     font-size: 12px;
     text-shadow: none;
     box-shadow: none;
@@ -274,10 +274,6 @@ popover.grow .pop-card {
                pop-fade 200ms cubic-bezier(0.34, 0.8, 0.34, 1);
 }
 
-popover.shrink .pop-card {
-    animation: pop-out 150ms cubic-bezier(0.34, 0.8, 0.34, 1) forwards;
-}
-
 @keyframes pop-scale {
     from { transform: scale(0.86); }
     to   { transform: scale(1); }
@@ -286,11 +282,6 @@ popover.shrink .pop-card {
 @keyframes pop-fade {
     from { opacity: 0; }
     to   { opacity: 1; }
-}
-
-@keyframes pop-out {
-    from { opacity: 1; transform: scale(1); }
-    to   { opacity: 0; transform: scale(0.94); }
 }
 
 .cal-title {
@@ -471,6 +462,9 @@ scale trough {
 }
 
 scale highlight {
+    margin: 0;
+    min-width: 0;
+    min-height: 0;
     border-radius: 2px;
     background-image: linear-gradient(90deg, @brand, @brand2);
 }
@@ -485,6 +479,7 @@ scale slider {
     min-height: 12px;
     margin: -4px;
     border-radius: 6px;
+    background-image: none;
     background-color: #ffffff;
     transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
@@ -512,4 +507,54 @@ scale slider:hover {
 
 .usage-warn {
     color: @brand3;
+}
+
+/* --- Panels that grow out of the bar (surface.rs draws body and outline) --- */
+.panel-page {
+    padding: 18px 18px 14px 18px;
+    color: @foreground;
+}
+
+.power-percent {
+    font-size: 30px;
+    font-weight: bold;
+}
+
+.power-status {
+    font-size: 12px;
+    font-weight: bold;
+}
+
+.power-detail {
+    font-size: 11px;
+    color: @mutedfg;
+}
+
+.power-sun {
+    min-width: 22px;
+    color: #ff9f43;
+}
+
+.segment {
+    all: unset;
+    padding: 8px 4px;
+    border-radius: 12px;
+    color: @mutedfg;
+    background-color: rgba(255, 255, 255, 0.05);
+    transition: background-color 200ms cubic-bezier(0.34, 0.8, 0.34, 1),
+                color 200ms cubic-bezier(0.34, 0.8, 0.34, 1);
+}
+
+.segment:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+    color: @foreground;
+}
+
+.segment.on {
+    background-color: rgba(122, 92, 255, 0.45);
+    color: #ffffff;
+}
+
+.segment-name {
+    font-size: 10px;
 }

@@ -236,12 +236,13 @@ fn setup_button(button: &Button, id: &str, actions: Actions, menus: Arc<Mutex<Ba
 
 fn root_coords(button: &Button) -> Option<(i32, i32)> {
     let window = button.root()?.downcast::<gtk4::Window>().ok()?;
-    let (x, y) = button.translate_coordinates(&window, 0.0, 0.0)?;
+    let at = button.compute_point(&window, &gtk4::graphene::Point::zero())?;
+    let (x, y) = (f64::from(at.x()), f64::from(at.y()));
     let display = gtk4::prelude::WidgetExt::display(&window);
     let geom = display.monitor_at_surface(&window.surface()?)?.geometry();
     Some((
         geom.x() + x as i32,
-        geom.y() + geom.height() - window.allocated_height() + y as i32,
+        geom.y() + geom.height() - window.height() + y as i32,
     ))
 }
 

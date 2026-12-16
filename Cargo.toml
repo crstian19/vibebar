@@ -5,7 +5,7 @@ edition = "2024"
 license = "WTFPL"
 
 [dependencies]
-gtk4 = "0.11"
+gtk4 = { version = "0.11", features = ["v4_14"] }
 gdk4 = "0.11"
 glib = "0.22"
 gtk4-layer-shell = "0.9"

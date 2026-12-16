@@ -16,10 +16,10 @@ const STEP: i32 = 5;
 
 #[derive(Clone)]
 pub struct Brightness {
-    level: watch::Receiver<Option<u32>>,
+    pub level: watch::Receiver<Option<u32>>,
     /// Wanted level. A watch keeps only the last one, so a fast scroll does
     /// not queue up a process per notch.
-    target: watch::Sender<Option<u32>>,
+    pub target: watch::Sender<Option<u32>>,
 }
 
 /// Next level for `notches` of scroll. Never 0: that turns some panels off.

@@ -17,6 +17,37 @@ pub struct Profile {
     proxy: gio::DBusProxy,
     active: String,
     next: String,
+    names: Vec<String>,
+}
+
+impl Profile {
+    pub fn active(&self) -> &str {
+        &self.active
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    pub fn switch_to(&self, name: &str) {
+        let args = (
+            self.proxy.interface_name().as_str(),
+            "ActiveProfile",
+            name.to_variant(),
+        )
+            .to_variant();
+        let call = self.proxy.call_future(
+            "org.freedesktop.DBus.Properties.Set",
+            Some(&args),
+            gio::DBusCallFlags::NO_AUTO_START,
+            5000,
+        );
+        glib::MainContext::default().spawn_local(async move {
+            if let Err(error) = call.await {
+                eprintln!("[power] profile change failed: {error}");
+            }
+        });
+    }
 }
 
 pub type Profiles = watch::Receiver<Option<Profile>>;
@@ -74,11 +105,12 @@ fn profile(proxy: &gio::DBusProxy) -> Option<Profile> {
                 .flatten()
         })
         .collect::<Vec<_>>();
-    let next = next_profile(&active, &names)?;
+    let next = next_profile(&active, &names)?.to_owned();
     Some(Profile {
         proxy: proxy.clone(),
-        next: next.to_owned(),
+        next,
         active,
+        names,
     })
 }
 
@@ -91,7 +123,7 @@ fn next_profile<'a>(active: &str, names: &'a [String]) -> Option<&'a str> {
 }
 
 /// Icon, colour and name for the tooltip.
-fn view(active: &str) -> (&'static str, (f64, f64, f64), &str) {
+pub fn view(active: &str) -> (&'static str, (f64, f64, f64), &str) {
     match active {
         "power-saver" => ("\u{f06c}", glow::BRAND2, "Power saver"),
         "balanced" => ("\u{f24e}", glow::PRIMARY, "Balanced"),
@@ -115,27 +147,9 @@ pub fn init(container: &gtk4::Box, state: &Profiles) {
     });
     let state = state.clone();
     button.connect_clicked(move |_| {
-        let current = state.borrow();
-        let Some(profile) = current.as_ref() else {
-            return;
-        };
-        let args = (
-            profile.proxy.interface_name().as_str(),
-            "ActiveProfile",
-            profile.next.to_variant(),
-        )
-            .to_variant();
-        let call = profile.proxy.call_future(
-            "org.freedesktop.DBus.Properties.Set",
-            Some(&args),
-            gio::DBusCallFlags::NO_AUTO_START,
-            5000,
-        );
-        glib::MainContext::default().spawn_local(async move {
-            if let Err(error) = call.await {
-                eprintln!("[power] profile change failed: {error}");
-            }
-        });
+        if let Some(profile) = state.borrow().as_ref() {
+            profile.switch_to(&profile.next);
+        }
     });
 }
 

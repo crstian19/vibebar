@@ -20,8 +20,29 @@ herdr usage-limits budget or `VIBEBAR_NAN_BUDGET` when set). Only `paru -Qu` sti
 command. `pkill -RTMIN+N vibebar` refreshes the modules that had a Waybar
 `signal` (8 paru, 9 vpn).
 
-The bar renders on the GPU (GTK picks GL or Vulkan): the animations run there
-instead of on the CPU. `GSK_RENDERER=cairo` still forces software rendering.
+The bar renders on the GPU: the animations run there instead of on the CPU. GTK
+picks GL or Vulkan, except on a laptop, where the bar asks for GL (`gl`).
+`GSK_RENDERER` overrides both; `cairo` forces software rendering.
+
+## Panels
+
+The calendar, mixer, battery and usage panels are one surface per output
+(`src/modules/surface.rs`) that grows out of the bar and changes shape from one
+module to the next. The bar's rail climbs around it as its outline. The surface
+is mapped only while a panel is open and draws only while something moves.
+
+Hyprland fades layers in by itself, which shows the window behind the panel
+while it opens. Turn that off for this one:
+
+```lua
+hl.layer_rule({ match = { namespace = "vibebar-panel" }, no_anim = true })
+```
+
+Measured on a Framework 13 Pro (Intel Core Ultra 5 325, 2880x1920 at 120 Hz,
+scale 1.6), share of one core: about 0.3 % at rest, the same as without panels. GL takes
+19 MB more memory (PSS) than Vulkan there and halves the CPU of an animation. The
+drifting rail took 2.8 %, so it stays still on a laptop
+(`VIBEBAR_RAIL=live|static` decides).
 
 ## Running
 

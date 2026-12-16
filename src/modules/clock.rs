@@ -1,12 +1,12 @@
 //! Clock: time in bold, date dimmed. Hover opens a calendar card that rises
 //! in: a month grid, Sunday first (en_US), ISO weeks on the right, today in a
 //! gradient circle. Scroll moves by month and the grid slides sideways.
+use crate::modules::surface::{Open, Surface};
 use crate::modules::ui;
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
 use gtk4::prelude::*;
 use gtk4::{
-    Button, EventControllerMotion, EventControllerScroll, EventControllerScrollFlags, Label,
-    Popover, PositionType, Stack, StackTransitionType,
+    Button, EventControllerScroll, EventControllerScrollFlags, Label, Stack, StackTransitionType,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -83,7 +83,7 @@ fn month_page(first: NaiveDate, today: NaiveDate) -> gtk4::Box {
     page
 }
 
-pub fn init(container: &gtk4::Box) {
+pub fn init(container: &gtk4::Box, surface: &Rc<Surface>) {
     let label = Label::new(None);
     label.set_markup(&label_markup());
     let button = Button::builder().child(&label).has_frame(false).build();
@@ -91,24 +91,12 @@ pub fn init(container: &gtk4::Box) {
     button.set_widget_name("clock");
     container.append(&button);
 
-    let popover = Popover::builder()
-        .css_classes(vec![
-            "standard-popover".to_string(),
-            "calendar-popover".to_string(),
-        ])
-        .position(PositionType::Top)
-        .autohide(false)
-        .has_arrow(false)
-        .build();
-    popover.set_parent(&button);
-    crate::modules::press::mark_open(&popover);
     let stack = Stack::builder()
         .transition_duration(260)
         .hhomogeneous(false)
         .vhomogeneous(false)
         .interpolate_size(true)
         .build();
-    crate::modules::motion::card(&popover, &stack);
 
     let offset = Rc::new(Cell::new(0i32));
     // Show the month at `offset`, sliding from the side we move towards.
@@ -139,23 +127,19 @@ pub fn init(container: &gtk4::Box) {
     };
     let show = Rc::new(show);
 
-    let motion = EventControllerMotion::new();
-    let hover = crate::modules::motion::HoverCard::new(&popover);
     {
-        let (hover, show, offset) = (hover.clone(), show.clone(), offset.clone());
-        motion.connect_enter(move |_, _, _| {
+        let (show, offset) = (show.clone(), offset.clone());
+        surface.attach(&button, &stack, Open::Hover, move || {
             offset.set(0);
             show(0);
-            hover.open();
         });
     }
-    motion.connect_leave(move |_| hover.close());
-    button.add_controller(motion);
 
-    let scroll = EventControllerScroll::new(
-        EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
-    );
-    {
+    // Over the module and over the calendar itself.
+    for target in [button.upcast_ref::<gtk4::Widget>(), stack.upcast_ref()] {
+        let scroll = EventControllerScroll::new(
+            EventControllerScrollFlags::VERTICAL | EventControllerScrollFlags::DISCRETE,
+        );
         let (show, offset) = (show.clone(), offset.clone());
         scroll.connect_scroll(move |_, _, dy| {
             let step = if dy > 0.0 { 1 } else { -1 };
@@ -163,8 +147,8 @@ pub fn init(container: &gtk4::Box) {
             show(step);
             glib::Propagation::Stop
         });
+        target.add_controller(scroll);
     }
-    button.add_controller(scroll);
 
     // Wake on the minute instead of polling. Timers run on the monotonic clock,
     // which stops during suspend, so no wait is longer than MAX_WAIT_MS: after
