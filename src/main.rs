@@ -225,17 +225,7 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     window.present();
 }
 
-/// On laptops GTK's Vulkan renderer took 17 ms per panel frame where OpenGL took
-/// 8.5 ms with half the CPU (Intel Panther Lake, 120 Hz). A value already set wins.
-fn pick_renderer() {
-    if std::env::var_os("GSK_RENDERER").is_none() && modules::is_laptop() {
-        // SAFETY: first thing in main, no other thread exists yet.
-        unsafe { std::env::set_var("GSK_RENDERER", "gl") };
-    }
-}
-
 fn main() {
-    pick_renderer();
     // Set the mask before GTK or Tokio can spawn threads: all threads must
     // inherit it so SIGUSR2 is consumed by sigwait instead of terminating us.
     let mut restart_signal = nix::sys::signal::SigSet::empty();

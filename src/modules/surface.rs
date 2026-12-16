@@ -79,14 +79,18 @@ fn place(anchor: f64, width: f64, output: f64) -> f64 {
     (anchor - width / 2.0).clamp(SIDE, max)
 }
 
-/// Opacity of the old and the new content at `t` (0..1) of a change: the old
-/// one leaves first so the two texts are never readable on top of each other.
+/// Opacity of the old and the new content at `t` (0..1) of a change. One after
+/// the other, never both: a frame draws a single content.
 fn crossfade(t: f64, replaces: bool) -> (f64, f64) {
+    const OUT: f64 = 0.35;
     let t = t.clamp(0.0, 1.0);
     if !replaces {
-        return (0.0, t);
+        (0.0, t)
+    } else if t < OUT {
+        (1.0 - t / OUT, 0.0)
+    } else {
+        (0.0, (t - OUT) / (1.0 - OUT))
     }
-    ((1.0 - t * 2.5).max(0.0), ((t - 0.3) / 0.7).max(0.0))
 }
 
 fn rgba((r, g, b): (f64, f64, f64)) -> gdk::RGBA {
@@ -207,15 +211,14 @@ mod imp {
                 let dy = (height - h) - py;
                 snapshot.save();
                 snapshot.translate(&graphene::Point::new(dx as f32, dy as f32));
-                let faded = alpha < 1.0;
-                if faded {
-                    snapshot.push_opacity(alpha);
-                }
                 obj.snapshot_child(&page.content, snapshot);
-                if faded {
-                    snapshot.pop();
-                }
                 snapshot.restore();
+                // The body is solid black, so a veil of it fades the content.
+                // `push_opacity` would draw the content to a texture first.
+                if alpha < 1.0 {
+                    let veil = gdk::RGBA::new(0.0, 0.0, 0.0, (1.0 - alpha) as f32);
+                    snapshot.append_color(&veil, &inner);
+                }
             }
             snapshot.pop();
         }
@@ -248,8 +251,8 @@ fn top_rounded(bounds: &graphene::Rect, radius: f64, height: f64) -> gsk::Rounde
     gsk::RoundedRect::new(*bounds, corner, corner, flat, flat)
 }
 
-/// Body, outline and the two curves into the bar. Rectangles, gradients and
-/// rounded clips run on the GPU; only the small curves are paths.
+/// Body, outline and the two curves into the bar. Only rectangles, gradients,
+/// borders and rounded clips: the GPU draws all of them directly.
 fn draw_panel(snapshot: &gtk4::Snapshot, x: f64, w: f64, h: f64, width: f64, height: f64) {
     let black = gdk::RGBA::new(0.0, 0.0, 0.0, 1.0);
     let top = height - h;
@@ -277,30 +280,45 @@ fn draw_panel(snapshot: &gtk4::Snapshot, x: f64, w: f64, h: f64, width: f64, hei
     snapshot.append_color(&black, &inner);
     snapshot.pop();
 
+    // Each curve is the bottom corner of a circle beside the panel. Drawn as
+    // borders of a rounded rectangle cut to that corner: as paths, these two
+    // alone took the frame from under 1 ms to 9 ms.
     let f = FLARE.min(h / 2.0);
     let rail_y = height - RAIL / 2.0;
     for (side, edge) in [(-1.0, x + LINE / 2.0), (1.0, x + w - LINE / 2.0)] {
-        let (tip, bend) = ((edge + side * f) as f32, (rail_y - f) as f32);
-        let (edge_f, rail_f, floor) = (edge as f32, rail_y as f32, height as f32);
-        let half = std::f32::consts::FRAC_1_SQRT_2;
-        // Covers the rail under the curve and the body's side line.
-        let inside = edge_f - side as f32 * LINE as f32;
-        let fill = gsk::PathBuilder::new();
-        fill.move_to(tip, rail_f);
-        fill.conic_to(edge_f, rail_f, edge_f, bend, half);
-        fill.line_to(inside, bend);
-        fill.line_to(inside, floor);
-        fill.line_to(tip, floor);
-        fill.close();
-        snapshot.append_fill(&fill.to_path(), gsk::FillRule::Winding, &black);
-        let line = gsk::PathBuilder::new();
-        line.move_to(tip, rail_f);
-        line.conic_to(edge_f, rail_f, edge_f, bend, half);
-        snapshot.append_stroke(
-            &line.to_path(),
-            &gsk::Stroke::new(LINE as f32),
-            &rgba(rail_color(edge / width.max(1.0) + phase)),
+        let center = (edge + side * f, rail_y - f);
+        let ring = |inner: f64, width: f64, color: gdk::RGBA| {
+            let r = inner + width;
+            let bounds = rect(center.0 - r, center.1 - r, 2.0 * r, 2.0 * r);
+            snapshot.append_border(
+                &gsk::RoundedRect::from_rect(bounds, r as f32),
+                &[width as f32; 4],
+                &[color; 4],
+            );
+        };
+        // From the far end of the curve to just inside the body's line, whose
+        // smoothed edge would show through otherwise.
+        let inside = edge - side * (LINE / 2.0 + 1.0);
+        let left = center.0.min(inside);
+        snapshot.push_clip(&rect(
+            left,
+            center.1,
+            (center.0 - inside).abs(),
+            height - center.1,
+        ));
+        ring(f, f, black);
+        // The body's own line and the bar's rail, past where the curve starts.
+        snapshot.append_color(
+            &black,
+            &rect(inside.min(edge), center.1, (inside - edge).abs(), f + RAIL),
         );
+        snapshot.append_color(&black, &rect(left, rail_y, f + 2.0 * LINE, RAIL));
+        ring(
+            f - LINE / 2.0,
+            LINE,
+            rgba(rail_color(edge / width.max(1.0) + phase)),
+        );
+        snapshot.pop();
     }
 }
 
@@ -754,10 +772,10 @@ mod tests {
     }
 
     #[test]
-    fn old_and_new_content_are_never_both_solid() {
+    fn a_frame_draws_one_content() {
         for i in 0..=100 {
             let (old, new) = crossfade(f64::from(i) / 100.0, true);
-            assert!(old.min(new) < 0.2, "at {i}: {old} {new}");
+            assert!(old == 0.0 || new == 0.0, "at {i}: {old} {new}");
         }
         assert_eq!(crossfade(0.0, true), (1.0, 0.0));
         assert_eq!(crossfade(1.0, true), (0.0, 1.0));

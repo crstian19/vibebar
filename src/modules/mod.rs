@@ -77,10 +77,6 @@ impl Sources {
     }
 }
 
-pub fn is_laptop() -> bool {
-    !battery::find(&sys_root()).is_empty()
-}
-
 /// `/sys`, or a fake tree to try the laptop modules on a desktop.
 fn sys_root() -> std::path::PathBuf {
     std::env::var_os("VIBEBAR_SYS").map_or_else(|| "/sys".into(), Into::into)

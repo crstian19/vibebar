@@ -142,7 +142,9 @@ fn profile_row(profiles: &Profiles) -> gtk4::Box {
             for name in profile.names() {
                 let (icon, _, title) = power_profile::view(name);
                 let content = gtk4::Box::new(Orientation::Vertical, 3);
-                content.append(&Label::new(Some(icon)));
+                let icon = Label::new(Some(icon));
+                icon.add_css_class("segment-icon");
+                content.append(&icon);
                 let caption = Label::new(Some(title));
                 caption.add_css_class("segment-name");
                 content.append(&caption);
