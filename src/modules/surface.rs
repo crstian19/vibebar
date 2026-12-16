@@ -9,7 +9,7 @@ use crate::modules::glow::{self, BRAND, BRAND2, BRAND3};
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{gdk, graphene, gsk};
-use gtk4_layer_shell::{Edge, Layer, LayerShell};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -189,7 +189,15 @@ mod imp {
             if h < 0.5 {
                 return;
             }
-            let (x, w) = (self.x.get().value, self.w.get().value.max(1.0));
+            // Edges between two device pixels leave a pale seam on the outline
+            // when the output has a fractional scale.
+            let scale = obj
+                .native()
+                .and_then(|n| n.surface())
+                .map_or(1.0, |s| s.scale());
+            let h = height - snap(height - h, scale);
+            let x = snap(self.x.get().value, scale);
+            let w = snap(self.w.get().value.max(1.0), scale);
             draw_panel(snapshot, x, w, h, width, height);
 
             let inner = rect(x + LINE, height - h + LINE, w - 2.0 * LINE, h - LINE);
@@ -239,6 +247,11 @@ glib::wrapper! {
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> graphene::Rect {
     graphene::Rect::new(x as f32, y as f32, w.max(0.0) as f32, h.max(0.0) as f32)
+}
+
+/// Nearest position that falls on a device pixel.
+fn snap(value: f64, scale: f64) -> f64 {
+    (value * scale).round() / scale
 }
 
 /// `bounds` with its two top corners rounded, less while the panel is short.
@@ -490,6 +503,16 @@ pub enum Open {
     Click,
 }
 
+/// Content registered with a panel.
+#[derive(Clone)]
+pub struct Page(gtk4::Widget);
+
+impl Page {
+    pub fn is_shown(&self) -> bool {
+        self.0.is_mapped()
+    }
+}
+
 /// The panel of one output. Modules register their content with `attach`.
 pub struct Surface {
     window: gtk4::Window,
@@ -555,7 +578,65 @@ impl Surface {
             }
         });
         surface.window.add_controller(motion);
+
+        let keys = gtk4::EventControllerKey::new();
+        let weak = Rc::downgrade(&surface);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            if let Some(s) = weak.upgrade() {
+                s.dismiss();
+            }
+            glib::Propagation::Stop
+        });
+        surface.window.add_controller(keys);
         surface
+    }
+
+    /// Wraps `content` so this panel can show it.
+    pub fn page(&self, content: &impl IsA<gtk4::Widget>) -> Page {
+        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        page.add_css_class("panel-page");
+        page.append(content);
+        page.set_visible(false);
+        page.set_parent(&self.view);
+        Page(page.upcast())
+    }
+
+    /// Shows `page` for `time`, unless the user has a panel open.
+    pub fn flash(self: &Rc<Self>, page: &Page, anchor: &gtk4::Widget, time: Duration) {
+        if self.active.borrow().is_some() {
+            return;
+        }
+        self.view.show_page(&page.0, anchor);
+        self.window.set_visible(true);
+        self.close_after(time);
+    }
+
+    /// Opens `page` with the keyboard on `first`, or closes it.
+    pub fn toggle_with_keyboard(
+        &self,
+        page: &Page,
+        anchor: &gtk4::Widget,
+        first: &impl IsA<gtk4::Widget>,
+    ) {
+        self.issue();
+        if self.is_open(anchor) {
+            self.close();
+            return;
+        }
+        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
+        self.open(anchor, &page.0);
+        first.grab_focus();
+        // Opened from a key: show which button Enter would press.
+        self.window.set_focus_visible(true);
+    }
+
+    /// Closes whatever is open.
+    pub fn dismiss(&self) {
+        self.issue();
+        self.close();
     }
 
     /// Gives `anchor` a panel with `content`. `before` runs each time it opens.
@@ -565,14 +646,10 @@ impl Surface {
         content: &impl IsA<gtk4::Widget>,
         how: Open,
         before: impl Fn() + 'static,
-    ) {
+    ) -> Page {
         let anchor = anchor.clone().upcast::<gtk4::Widget>();
-        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        page.add_css_class("panel-page");
-        page.append(content);
-        page.set_visible(false);
-        page.set_parent(&self.view);
-        let page = page.upcast::<gtk4::Widget>();
+        let handle = self.page(content);
+        let page = handle.0.clone();
         let before = Rc::new(before);
 
         let open = {
@@ -633,6 +710,7 @@ impl Surface {
                 }
             });
         }
+        handle
     }
 
     /// The bar is going away (its output was removed).
@@ -686,14 +764,19 @@ impl Surface {
 
     fn close(&self) {
         self.set_active(None);
+        self.window.set_keyboard_mode(KeyboardMode::None);
         if self.window.is_visible() {
             self.view.retract();
         }
     }
 
     fn close_soon(self: &Rc<Self>) {
+        self.close_after(GRACE);
+    }
+
+    fn close_after(self: &Rc<Self>, time: Duration) {
         let (ticket, weak) = (self.issue(), Rc::downgrade(self));
-        glib::timeout_add_local_once(GRACE, move || {
+        glib::timeout_add_local_once(time, move || {
             if let Some(s) = weak.upgrade()
                 && s.ticket.get() == ticket
             {
@@ -725,6 +808,16 @@ mod tests {
         let (end, peak) = run(s, 21.0, 0.74, 0.8);
         assert!(end.settled(), "{end:?}");
         assert!(peak > 303.0 && peak < 325.0, "peak {peak}");
+    }
+
+    #[test]
+    fn snap_lands_on_device_pixels() {
+        for (value, scale, want) in [(10.3, 1.0, 10.0), (10.3, 1.6, 10.0), (10.4, 1.6, 10.625)] {
+            assert!(
+                (snap(value, scale) - want).abs() < 1e-9,
+                "{value} at {scale}"
+            );
+        }
     }
 
     #[test]

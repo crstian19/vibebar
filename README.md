@@ -46,6 +46,20 @@ that 120 Hz allows. The
 drifting rail took 2.8 %, so it stays still on a laptop
 (`VIBEBAR_RAIL=live|static` decides).
 
+### Key binds
+
+The bar shows volume, microphone and brightness changes itself and has a power
+menu (log out, restart and shut down ask for a second press). Bind the keys to its
+actions; `gapplication` fails when the bar is not running, so a fallback can follow:
+
+```lua
+hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("gapplication action me.crstian.vibebar volume-up"), { locked = true, repeating = true })
+```
+
+Actions: `volume-up`, `volume-down`, `volume-mute`, `mic-mute`, `brightness-up`,
+`brightness-down` (only with a backlight) and `power-menu`. They act on the
+focused output.
+
 ## Running
 
 ```bash

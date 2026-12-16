@@ -3,6 +3,7 @@ pub mod battery;
 pub mod brightness;
 pub mod claude;
 pub mod clock;
+pub mod controls;
 pub mod dashboard;
 pub mod glow;
 pub mod media;
@@ -10,7 +11,9 @@ pub mod mixer;
 pub mod motion;
 pub mod nan;
 pub mod network;
+pub mod osd;
 pub mod ping;
+pub mod power_menu;
 pub mod power_panel;
 pub mod power_profile;
 pub mod press;
@@ -39,7 +42,7 @@ pub struct Sources {
 /// Only on a machine with a battery; a desktop starts none of this.
 pub struct Laptop {
     battery: tokio::sync::watch::Receiver<Option<battery::Battery>>,
-    brightness: Option<brightness::Brightness>,
+    pub brightness: Option<brightness::Brightness>,
     profile: power_profile::Profiles,
 }
 

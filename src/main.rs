@@ -19,7 +19,12 @@ fn is_compact(width: i32) -> bool {
     (1..COMPACT_BELOW).contains(&width)
 }
 
-fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::Sources) {
+fn create_window(
+    app: &Application,
+    monitor: &gdk4::Monitor,
+    sources: &modules::Sources,
+    controls: &std::rc::Rc<modules::controls::Controls>,
+) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("vibebar")
@@ -206,7 +211,9 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     modules::claude::init(&usage, usage_card.clone(), compact);
     modules::nan::init(usage_card);
     let net_pill = pill(&right);
-    modules::pulseaudio::init(&net_pill, &panels);
+    let brightness = sources.laptop.as_ref().and_then(|l| l.brightness.as_ref());
+    let osd = modules::osd::Osd::new(&panels, &center, brightness);
+    modules::pulseaudio::init(&net_pill, &panels, &osd);
     modules::vpn::init(&net_pill);
     modules::network::init(&net_pill, &sources.network, compact);
     if let Some(laptop) = &sources.laptop {
@@ -220,8 +227,20 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
         modules::tray::init(&tray_pill, backend);
     }
 
+    let power = modules::power_menu::PowerMenu::new(&pill(&right), &panels);
+    let name = monitor.connector().map(|c| c.to_string());
+    controls.add(modules::controls::Output {
+        name: name.clone(),
+        osd,
+        power,
+    });
+
     // Modules hold the panel weakly; the bar's window owns it.
-    window.connect_destroy(move |_| panels.close_window());
+    let controls = controls.clone();
+    window.connect_destroy(move |_| {
+        controls.remove(name.as_deref());
+        panels.close_window();
+    });
 
     window.present();
 }
@@ -276,6 +295,10 @@ fn main() {
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
 
+            let controls = std::rc::Rc::<modules::controls::Controls>::default();
+            let brightness = sources.laptop.as_ref().and_then(|l| l.brightness.as_ref());
+            controls.install(app, brightness);
+
             // Create window for each monitor
             let monitors = display.monitors();
             for i in 0..monitors.n_items() {
@@ -283,7 +306,7 @@ fn main() {
                     .item(i)
                     .and_then(|m| m.downcast::<gdk4::Monitor>().ok())
                 {
-                    create_window(app, &monitor, sources);
+                    create_window(app, &monitor, sources, &controls);
                 }
             }
         }

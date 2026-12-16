@@ -22,6 +22,15 @@ pub struct Brightness {
     pub target: watch::Sender<Option<u32>>,
 }
 
+impl Brightness {
+    /// One key press, from the level the screen has now.
+    pub fn nudge(&self, notches: i32) {
+        if let Some(now) = *self.level.borrow() {
+            self.target.send_replace(Some(step(now, notches)));
+        }
+    }
+}
+
 /// Next level for `notches` of scroll. Never 0: that turns some panels off.
 fn step(level: u32, notches: i32) -> u32 {
     (level as i32)

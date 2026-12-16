@@ -247,6 +247,13 @@ fn read_workspaces() -> Option<Vec<Workspace>> {
     )
 }
 
+/// Output that has the focus.
+pub(super) fn focused_output() -> Option<String> {
+    let reply = send_command("j/activeworkspace").ok()?;
+    let reply: serde_json::Value = serde_json::from_str(&reply).ok()?;
+    Some(reply.get("monitor")?.as_str()?.to_string())
+}
+
 fn send_command(command: &str) -> Result<String, String> {
     let path = socket_path(".socket.sock").ok_or_else(|| "missing hyprland socket".to_string())?;
     let mut stream = UnixStream::connect(path).map_err(|e| e.to_string())?;

@@ -627,3 +627,34 @@ scale slider:hover {
 .dash-control.main {
     background-color: rgba(122, 92, 255, 0.45);
 }
+
+/* --- Key indicators and power menu --- */
+.osd-icon {
+    font-size: 18px;
+    min-width: 30px;
+}
+
+.osd-value {
+    font-size: 13px;
+    font-weight: bold;
+}
+
+.power-icon {
+    font-size: 20px;
+    min-height: 26px;
+}
+
+.power-action {
+    padding: 14px 8px;
+}
+
+.power-action:hover,
+.power-action:focus-visible {
+    background-color: rgba(122, 92, 255, 0.35);
+    color: #ffffff;
+}
+
+.power-action.armed {
+    background-color: rgba(255, 79, 163, 0.45);
+    color: #ffffff;
+}

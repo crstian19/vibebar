@@ -63,6 +63,11 @@ struct Slot {
     target: Rc<RefCell<WorkspaceTarget>>,
 }
 
+/// Connector of the output that has the focus. Hyprland only.
+pub fn focused_output() -> Option<String> {
+    hyprland::focused_output()
+}
+
 /// `monitor` is the GDK connector of this bar (e.g. `DP-2`); on Hyprland only its
 /// workspaces are shown, plus the `persistent` ids even when they are empty.
 pub fn init(container: &gtk4::Box, monitor: Option<String>, persistent: &'static [i64]) {

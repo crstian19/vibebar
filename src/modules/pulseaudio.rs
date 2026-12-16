@@ -2,6 +2,7 @@
 //! Left click opens the mixer card, middle cycles the output, right mutes the
 //! mic, scroll changes the volume by 5 %.
 use crate::modules::mixer::{self, App, Device, Mixer, MixerCard};
+use crate::modules::osd::Osd;
 use crate::modules::surface::{Open, Surface};
 use crate::modules::{ui, wpctl};
 use gtk4::prelude::*;
@@ -68,7 +69,7 @@ pub fn view(a: &Audio) -> String {
     format!("<span foreground='{color}'>{icon}{bt}</span> {level}{mic}")
 }
 
-pub fn init(container: &gtk4::Box, surface: &Rc<Surface>) {
+pub fn init(container: &gtk4::Box, surface: &Rc<Surface>, osd: &Rc<Osd>) {
     let label = gtk4::Label::new(None);
     label.set_use_markup(true);
     // Slider that unfolds on hover or scroll and folds back after a moment.
@@ -115,12 +116,14 @@ pub fn init(container: &gtk4::Box, surface: &Rc<Surface>) {
         })),
     );
 
+    let osd = osd.clone();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<State>();
     glib::MainContext::default().spawn_local(async move {
         let mut cache = String::new();
         while let Some(state) = rx.recv().await {
             card.update(&state.mixer);
             let a = state.audio;
+            osd.set_audio(&a);
             meter.set(0.0, if a.muted { 0.0 } else { a.volume as f64 });
             ui::set_markup(&label, &mut cache, view(&a));
         }
