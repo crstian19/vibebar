@@ -1,6 +1,7 @@
 //! Actions other programs can ask of the bar, for the compositor's key binds:
 //! `gapplication action me.crstian.vibebar volume-up`.
 use crate::modules::brightness::Brightness;
+use crate::modules::connections::Connections;
 use crate::modules::launcher::Launcher;
 use crate::modules::notifications::View;
 use crate::modules::osd::{Kind, Osd};
@@ -17,6 +18,7 @@ pub struct Output {
     pub osd: Rc<Osd>,
     pub power: PowerMenu,
     pub launcher: Rc<Launcher>,
+    pub connections: Rc<Connections>,
     pub notifications: Option<Rc<View>>,
 }
 
@@ -102,6 +104,10 @@ impl Controls {
         add(
             "launcher",
             Box::new(|c| c.on_focused(|o| o.launcher.toggle())),
+        );
+        add(
+            "connections",
+            Box::new(|c| c.on_focused(|o| o.connections.toggle())),
         );
         add(
             "notifications",

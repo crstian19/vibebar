@@ -719,6 +719,19 @@ impl Surface {
         self.window.set_focus_visible(true);
     }
 
+    /// For a panel that needs typing: it keeps the keyboard, and stays open when
+    /// the pointer leaves, until released.
+    pub fn take_keyboard(&self) {
+        self.issue();
+        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
+        self.pinned.set(true);
+    }
+
+    pub fn release_keyboard(&self) {
+        self.window.set_keyboard_mode(KeyboardMode::None);
+        self.pinned.set(false);
+    }
+
     /// Closes whatever is open.
     pub fn dismiss(&self) {
         self.issue();

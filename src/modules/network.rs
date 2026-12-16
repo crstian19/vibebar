@@ -2,6 +2,7 @@
 //! instead of polling. Up/down rates are sampled only while the pointer is on
 //! the module (they unfold next to the address and fill the tooltip).
 mod link;
+pub mod manager;
 mod rates;
 mod wifi;
 
@@ -85,7 +86,7 @@ pub fn start() -> Network {
 }
 
 /// `compact` leaves the address to the tooltip.
-pub fn init(container: &gtk4::Box, network: &Network, compact: bool) {
+pub fn init(container: &gtk4::Box, network: &Network, compact: bool) -> Button {
     let module_box = Box::new(Orientation::Horizontal, 0);
     module_box.set_widget_name("network-module");
     container.append(&module_box);
@@ -141,9 +142,14 @@ pub fn init(container: &gtk4::Box, network: &Network, compact: bool) {
         let btn = btn.clone();
         let last = Rc::new(std::cell::RefCell::new(String::new()));
         move |connection: Option<&Connection>, sample: Option<rates::Rates>| {
-            let tip = tooltip_text(&NetworkInfo::new(connection, sample));
+            // It would cover the module's own panel.
+            let tip = if btn.has_css_class("panel-open") {
+                String::new()
+            } else {
+                tooltip_text(&NetworkInfo::new(connection, sample))
+            };
             if *last.borrow() != tip {
-                btn.set_tooltip_text(Some(&tip));
+                btn.set_tooltip_text(Some(&tip).filter(|t| !t.is_empty()).map(String::as_str));
                 last.replace(tip);
             }
         }
@@ -169,6 +175,7 @@ pub fn init(container: &gtk4::Box, network: &Network, compact: bool) {
         ));
         set_tooltip(connection_rx.borrow().as_ref(), *sample);
     });
+    btn
 }
 
 pub fn format_rate(value: f64, unit: &str) -> String {

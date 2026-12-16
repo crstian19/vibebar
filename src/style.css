@@ -738,3 +738,29 @@ scale slider:hover {
     padding: 5px 12px;
     font-size: 11px;
 }
+
+/* --- Wi-Fi and Bluetooth --- */
+.tile {
+    padding: 10px 14px;
+    border-radius: 14px;
+}
+
+.tile-icon {
+    font-size: 18px;
+    min-width: 22px;
+}
+
+.tile-state {
+    font-size: 10px;
+    opacity: 0.75;
+}
+
+.conn-icon {
+    font-size: 15px;
+    min-width: 22px;
+}
+
+.conn-message {
+    font-size: 11px;
+    color: #ff7ab8;
+}

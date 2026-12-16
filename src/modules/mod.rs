@@ -1,10 +1,13 @@
 pub mod aqi;
 pub mod battery;
+pub mod bluetooth;
 pub mod brightness;
 pub mod claude;
 pub mod clock;
+pub mod connections;
 pub mod controls;
 pub mod dashboard;
+pub mod dbus;
 pub mod glow;
 pub mod launcher;
 pub mod media;

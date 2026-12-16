@@ -57,8 +57,8 @@ hl.bind("XF86AudioRaiseVolume", hl.dsp.exec_cmd("gapplication action me.crstian.
 ```
 
 Actions: `volume-up`, `volume-down`, `volume-mute`, `mic-mute`, `brightness-up`,
-`brightness-down` (only with a backlight), `power-menu`, `launcher` and
-`notifications`. They act on the
+`brightness-down` (only with a backlight), `power-menu`, `launcher`,
+`connections` and `notifications`. They act on the
 focused output.
 
 ### Launcher
@@ -67,6 +67,15 @@ focused output.
 Order is by match first and by use second (`~/.local/state/vibebar/launches.json`).
 Console applications open in `$TERMINAL`, or the first of ghostty, foot, kitty and
 alacritty that is installed.
+
+### Wi-Fi and Bluetooth
+
+Click the network module, or call `connections`. The two big buttons turn each
+radio on and off; a click on a network or device joins or leaves it, and a new
+network asks for its password there. It talks to NetworkManager and BlueZ over
+D-Bus, only while it is open. Networks that need a user or a certificate open
+`nm-connection-editor`. Devices that ask for a PIN cannot be paired from here: use
+`bluetoothctl`.
 
 ### Notifications
 

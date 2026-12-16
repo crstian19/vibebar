@@ -216,7 +216,8 @@ fn create_window(
     let osd = modules::osd::Osd::new(&panels, &center, brightness);
     modules::pulseaudio::init(&net_pill, &panels, &osd);
     modules::vpn::init(&net_pill);
-    modules::network::init(&net_pill, &sources.network, compact);
+    let network = modules::network::init(&net_pill, &sources.network, compact);
+    let connections = modules::connections::Connections::attach(&panels, &network);
     if let Some(laptop) = &sources.laptop {
         laptop.init(&pill(&right), &panels, compact);
     }
@@ -239,6 +240,7 @@ fn create_window(
         osd,
         power,
         launcher,
+        connections,
         notifications,
     });
 
