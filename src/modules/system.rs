@@ -204,8 +204,11 @@ pub fn ram_bars_view(m: &MemInfo) -> (String, &'static str, String) {
 
 /// Memory: used GiB plus a two-layer meter (cache behind, in use in front),
 /// replacing the old character gauge and the memory text module.
-pub fn memory(container: &gtk4::Box) {
+///
+/// `compact` drops the meter; the icon keeps its colour.
+pub fn memory(container: &gtk4::Box, compact: bool) {
     let meter = Meter::new(34);
+    meter.area.set_visible(!compact);
     let (btn, label) = glow_button("memory", &[meter.area.upcast_ref()]);
     container.append(&btn);
     let (mut cache, mut class) = (String::new(), String::new());
@@ -272,11 +275,15 @@ fn avg_freq_ghz(files: &[PathBuf]) -> f64 {
     khz.iter().sum::<f64>() / khz.len() as f64 / 1_000_000.0
 }
 
-pub fn cpu(container: &gtk4::Box) {
+/// `compact` drops the clock speed and the graph.
+pub fn cpu(container: &gtk4::Box, compact: bool) {
     let spark = Spark::new();
+    spark.area.set_visible(!compact);
     let (btn, label) = glow_button("cpu", &[spark.area.upcast_ref()]);
     container.append(&btn);
-    btn.connect_clicked(|_| ui::spawn_sh("foot htop --sort-key PERCENT_CPU"));
+    btn.connect_clicked(|_| {
+        ui::spawn_sh("command -v htop && exec foot htop --sort-key PERCENT_CPU; exec foot btop")
+    });
 
     let freq_files: Vec<PathBuf> = std::fs::read_dir("/sys/devices/system/cpu")
         .into_iter()
@@ -318,16 +325,15 @@ pub fn cpu(container: &gtk4::Box) {
             btn.set_tooltip_text(Some(&tip));
         }
         spark.push(usage);
-        ui::set_markup(
-            &label,
-            &mut cache,
-            format!(
-                "{} {:>2.0}% <span foreground='#8b8ba3'>{:.1}GHz</span>",
-                tint(glow::heat(usage / 100.0), "\u{f2db}"),
-                usage,
-                avg_freq_ghz(&freq_files)
-            ),
-        );
+        ui::set_markup(&label, &mut cache, {
+            let icon = tint(glow::heat(usage / 100.0), "\u{f2db}");
+            if compact {
+                format!("{icon} {usage:>2.0}%")
+            } else {
+                let ghz = avg_freq_ghz(&freq_files);
+                format!("{icon} {usage:>2.0}% <span foreground='#8b8ba3'>{ghz:.1}GHz</span>")
+            }
+        });
     });
 }
 
@@ -369,8 +375,10 @@ pub fn temp_text(name: &str, celsius: f64, critical: f64) -> (String, &'static s
 }
 
 /// Temperature coloured by heat: purple when cool, orange, pink when hot.
-pub fn temperature(container: &gtk4::Box, name: &'static str, sensor: Sensor) {
-    let Some(input) = find_hwmon(&sensor) else {
+/// Takes the first sensor this machine has; without any, the module is left out.
+/// `compact` leaves the name to the tooltip.
+pub fn temperature(container: &gtk4::Box, name: &'static str, sensors: &[Sensor], compact: bool) {
+    let Some(input) = sensors.iter().find_map(find_hwmon) else {
         eprintln!("[temperature] no sensor for {name}");
         return;
     };
@@ -387,7 +395,11 @@ pub fn temperature(container: &gtk4::Box, name: &'static str, sensor: Sensor) {
             } else {
                 "\u{f2c9}"
             };
-            let text = format!("{} {}", tint(rgb, icon), tint(rgb, &format!("{name} {c}°")));
+            let text = if compact {
+                format!("{} {}", tint(rgb, icon), tint(rgb, &format!("{c}°")))
+            } else {
+                format!("{} {}", tint(rgb, icon), tint(rgb, &format!("{name} {c}°")))
+            };
             if text != cache {
                 btn.set_tooltip_text(Some(&format!("{name} {c}°C")));
             }

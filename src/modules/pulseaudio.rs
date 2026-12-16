@@ -73,52 +73,22 @@ pub fn init(container: &gtk4::Box) {
     // Slider that unfolds on hover or scroll and folds back after a moment.
     let meter = crate::modules::glow::Meter::new(50);
     meter.set_color(crate::modules::glow::BRAND2);
-    let reveal = gtk4::Revealer::builder()
-        .transition_type(gtk4::RevealerTransitionType::SlideRight)
-        .transition_duration(260)
-        .child(&meter.area)
-        .build();
-    meter.area.set_margin_start(7);
+    let fold = ui::Fold::new(&meter.area);
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     row.append(&label);
-    row.append(&reveal);
+    row.append(fold.widget());
     let btn = ui::empty_button();
     btn.set_widget_name("pulseaudio");
     btn.set_child(Some(&row));
     container.append(&btn);
 
-    let fold = Rc::new(RefCell::new(None::<glib::SourceId>));
-    let poke = {
-        let reveal = reveal.clone();
-        let fold = fold.clone();
-        move || {
-            reveal.set_reveal_child(true);
-            if let Some(id) = fold.borrow_mut().take() {
-                id.remove();
-            }
-            let reveal = reveal.clone();
-            let slot = fold.clone();
-            *fold.borrow_mut() = Some(glib::timeout_add_local_once(
-                std::time::Duration::from_millis(1600),
-                move || {
-                    slot.borrow_mut().take();
-                    reveal.set_reveal_child(false);
-                },
-            ));
-        }
-    };
-    let poke = Rc::new(poke);
-    let motion = gtk4::EventControllerMotion::new();
-    let p = poke.clone();
-    motion.connect_enter(move |_, _, _| p());
-    btn.add_controller(motion);
+    fold.open_on_hover(&btn);
 
     let scroll = EventControllerScroll::new(EventControllerScrollFlags::VERTICAL);
     btn.add_controller(scroll.clone());
     let acc = Rc::new(RefCell::new(0.0));
-    let p = poke.clone();
     scroll.connect_scroll(move |_, _, dy| {
-        p();
+        fold.open();
         let mut acc = acc.borrow_mut();
         *acc += dy;
         while *acc <= -1.0 {
@@ -428,7 +398,12 @@ mod click_tests {
         let ms = Duration::from_millis;
         let cases = [
             ("press that closed the card", Some(t + ms(5)), Some(t), true),
-            ("close just before the press", Some(t), Some(t + ms(20)), true),
+            (
+                "close just before the press",
+                Some(t),
+                Some(t + ms(20)),
+                true,
+            ),
             ("card closed long before", Some(t), Some(t + ms(500)), false),
             ("keyboard after a close", Some(t + ms(900)), None, false),
             ("never closed", None, Some(t), false),

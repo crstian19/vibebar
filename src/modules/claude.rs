@@ -128,8 +128,14 @@ fn cache_path() -> Option<PathBuf> {
     Some(base.join("claude-status").join("cache.json"))
 }
 
-pub fn init(container: &gtk4::Box, card: std::rc::Rc<crate::modules::usage_card::UsageCard>) {
+/// `compact` drops the meter; the percentages stay.
+pub fn init(
+    container: &gtk4::Box,
+    card: std::rc::Rc<crate::modules::usage_card::UsageCard>,
+    compact: bool,
+) {
     let meter = glow::Meter::new(28);
+    meter.area.set_visible(!compact);
     let label = gtk4::Label::new(None);
     label.set_use_markup(true);
     let btn = ui::empty_button();

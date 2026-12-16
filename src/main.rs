@@ -10,6 +10,14 @@ mod signals;
 
 const BAR_HEIGHT: i32 = 34;
 const INPUT_REGION_WIDTH: i32 = 10_000;
+/// Outputs narrower than this (logical px) get the short bar: every module at
+/// full size needs about 1900.
+const COMPACT_BELOW: i32 = 1900;
+
+fn is_compact(width: i32) -> bool {
+    // 0: the compositor has not sent the geometry.
+    (1..COMPACT_BELOW).contains(&width)
+}
 
 fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::Sources) {
     let window = ApplicationWindow::builder()
@@ -120,25 +128,40 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
         l.set_valign(gtk4::Align::Center);
         left.append(&l);
     }
+    let compact = is_compact(monitor.geometry().width());
     let sys_pill = pill(&left);
     let left = &sys_pill;
-    system::disk(left, "/");
-    system::memory(left);
-    system::cpu(left);
-    system::temperature(left, "CPU", Sensor::HwmonName("k10temp"));
-    system::temperature(left, "GPU", Sensor::HwmonName("amdgpu"));
+    if !compact {
+        system::disk(left, "/");
+    }
+    system::memory(left, compact);
+    system::cpu(left, compact);
     system::temperature(
         left,
-        "NVME",
-        Sensor::DeviceDir("/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/nvme/nvme0"),
+        "CPU",
+        &[Sensor::HwmonName("k10temp"), Sensor::HwmonName("coretemp")],
+        compact,
     );
-    system::temperature(
-        left,
-        "RCKT",
-        Sensor::DeviceDir(
-            "/sys/devices/pci0000:00/0000:00:01.2/0000:02:00.2/0000:03:04.0/0000:04:00.0/nvme/nvme1",
-        ),
-    );
+    if !compact {
+        system::temperature(left, "GPU", &[Sensor::HwmonName("amdgpu")], false);
+        system::temperature(
+            left,
+            "NVME",
+            &[
+                Sensor::DeviceDir("/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/nvme/nvme0"),
+                Sensor::HwmonName("nvme"),
+            ],
+            false,
+        );
+        system::temperature(
+            left,
+            "RCKT",
+            &[Sensor::DeviceDir(
+                "/sys/devices/pci0000:00/0000:00:01.2/0000:02:00.2/0000:03:04.0/0000:04:00.0/nvme/nvme1",
+            )],
+            false,
+        );
+    }
     scripts::init(
         left,
         Script {
@@ -153,21 +176,34 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     modules::workspaces::init(&center, monitor.connector().map(|c| c.to_string()), &[]);
 
     let media_pill = pill(&right);
-    modules::media::init(&media_pill, "spotifast");
+    use modules::media::{MAX_CHARS, MAX_CHARS_COMPACT};
+    let max_chars = if compact {
+        MAX_CHARS_COMPACT
+    } else {
+        MAX_CHARS
+    };
+    modules::media::init(&media_pill, "spotifast", max_chars);
     let info_pill = pill(&right);
-    modules::aqi::init(&info_pill);
+    if !compact {
+        modules::aqi::init(&info_pill);
+    }
     modules::weather::init(&info_pill);
-    modules::ping::init(&info_pill);
+    if !compact {
+        modules::ping::init(&info_pill);
+    }
     // Claude on the bar; its hover card also carries NaN's credits.
     let usage = Box::new(Orientation::Horizontal, 0);
     info_pill.append(&usage);
     let usage_card = modules::usage_card::UsageCard::new(&usage);
-    modules::claude::init(&usage, usage_card.clone());
+    modules::claude::init(&usage, usage_card.clone(), compact);
     modules::nan::init(usage_card);
     let net_pill = pill(&right);
     modules::pulseaudio::init(&net_pill);
     modules::vpn::init(&net_pill);
-    modules::network::init(&net_pill, &sources.network);
+    modules::network::init(&net_pill, &sources.network, compact);
+    if let Some(laptop) = &sources.laptop {
+        laptop.init(&pill(&right), compact);
+    }
     let clock_pill = pill(&right);
     modules::clock::init(&clock_pill);
 
@@ -257,4 +293,23 @@ fn restart() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
     nix::unistd::execv(&path, &args)
         .map(|never| match never {})
         .map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_compact;
+
+    #[test]
+    fn only_narrow_outputs_are_compact() {
+        let cases = [
+            (1440, true, "Framework 13 panel at scale 2"),
+            (1899, true, "just under"),
+            (1920, false, "full HD"),
+            (2560, false, "desktop"),
+            (0, false, "geometry not known yet"),
+        ];
+        for (width, want, name) in cases {
+            assert_eq!(is_compact(width), want, "{name}");
+        }
+    }
 }

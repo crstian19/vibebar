@@ -268,7 +268,8 @@ impl UsageCard {
             detail += &format!(" · renews {}", when(e, now));
         }
         let share = nan::share(c, budget);
-        self.credits.set(share, elapsed_pct(end, length, now), &detail);
+        self.credits
+            .set(share, elapsed_pct(end, length, now), &detail);
         self.credits.root.set_visible(true);
         self.nan_label.set_text(&format!("NaN {share:.0}%"));
         self.place_nan_button();

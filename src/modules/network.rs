@@ -84,7 +84,8 @@ pub fn start() -> Network {
     }
 }
 
-pub fn init(container: &gtk4::Box, network: &Network) {
+/// `compact` leaves the address to the tooltip.
+pub fn init(container: &gtk4::Box, network: &Network, compact: bool) {
     let module_box = Box::new(Orientation::Horizontal, 0);
     module_box.set_widget_name("network-module");
     container.append(&module_box);
@@ -152,7 +153,9 @@ pub fn init(container: &gtk4::Box, network: &Network) {
     let (tip, rates_rx) = (set_tooltip.clone(), network.rates.clone());
     ui::bind(&label, &network.connection, move |label, connection| {
         let info = NetworkInfo::new(connection.as_ref(), None);
-        ui::set_markup(label, &mut last_text, display_text(&info));
+        let text = display_text(&info);
+        let text = if compact { icon_only(&text) } else { text };
+        ui::set_markup(label, &mut last_text, text);
         let sample = *rates_rx.borrow();
         tip(connection.as_ref(), sample);
     });
@@ -225,6 +228,13 @@ pub fn display_text(info: &NetworkInfo) -> String {
     }
 }
 
+/// The coloured icon of a label, without the text after it.
+fn icon_only(markup: &str) -> String {
+    const END: &str = "</span>";
+    let end = markup.find(END).map_or(markup.len(), |i| i + END.len());
+    markup[..end].to_string()
+}
+
 #[cfg(test)]
 mod display_tests {
     use super::*;
@@ -263,6 +273,12 @@ mod display_tests {
         ];
         for (name, i, want) in cases {
             assert_eq!(display_text(&i), want, "{name}");
+            let icon = icon_only(want);
+            assert!(
+                want.starts_with(&icon) && icon.ends_with("</span>"),
+                "{name}"
+            );
+            assert!(!icon.contains("192.168"), "{name}");
         }
     }
 

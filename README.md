@@ -73,13 +73,17 @@ right:  mpris  scripts  network  aqi  battery  brightness  power_profile  mic  v
 | `mpris` | Active player artist/title + playback-state icon. Click → `playerctl play-pause`. Truncates to ~60 chars. 1s. |
 | `volume` | Default sink volume %, scroll adjusts ±5% via `wpctl`, click opens the mixer card (output devices, output and mic levels, per-app volume and mute). Reactive via libpulse subscription. |
 | `mic` | Default source; hidden unless muted. Click toggles mute via `wpctl`. Reactive via libpulse subscription. |
-| `battery` | Aggregated `BAT0`/`BAT1` capacity with charging icon. Auto-hides when no battery is present. 30s. |
-| `brightness` | Backlight %. Scroll adjusts ±5% via `brightnessctl`. Reads directly from sysfs; updates reactively via inotify on the brightness file. Auto-hides when no backlight device exists. |
-| `power_profile` | Tracks the active profile over D-Bus. Click cycles through the profiles the service advertises. Hides when unavailable. |
+| `battery` | Charge of the laptop's packs (peripherals are ignored), from sysfs. Tooltip with time left and watts. Pink flash at 10 % or less on battery. 5s. |
+| `brightness` | Backlight %. Scroll adjusts ±5% via `brightnessctl`, never below 1%. Follows the keyboard keys through inotify. Hidden without a backlight. |
+| `power_profile` | Active profile over D-Bus (`power-profiles-daemon`). Click switches to the next one the service offers. Hidden without the service. |
 | `clock` | Local time `Wed 19 Jun HH:MM` updates on the minute. Hover builds a full-year calendar, cached for the day. |
 | `scripts` | Runs a command at an interval with an optional prefix and click command. Simple commands run directly; shell metacharacters fall back to `sh -c`. JSON stdout supporting `{"text": ...}`. `checkupdates \| wc -l` special-cased. |
 | `aqi` | WAQI air-quality fetch for a hard-coded city/token. 30 min. |
 | `tray` | Left-click an SNI icon to activate it. Right-click for its GTK menu. |
+
+`battery`, `brightness` and `power_profile` share a pill that exists only on a machine with a battery. To try them on a desktop, point `VIBEBAR_SYS` at a fake `/sys` tree.
+
+Outputs narrower than 1900 logical px (a laptop panel at scale 2) get a compact bar: no disk, GPU, NVMe, air quality or ping, and shorter memory, CPU, media, Claude and network modules.
 
 ### Network throughput
 
@@ -123,7 +127,6 @@ Intentional, not bugs:
 - `aqi.rs`: WAQI token + city `Murcia`
 - `disk.rs`: disk mounts `/` and `/mnt/storage`
 - `style.css`: `#main-container` `padding: 0 1280px` on 32:9 monitors
-- `battery.rs`: only looks at `BAT0`/`BAT1`
 - External commands assumed on `PATH`: `footclient`, `btop`, `lact`, `nmtui`, `wpctl`, `checkupdates`, `paru`, `brightnessctl` and optional `iwgetid`
 
 CPU temperature hwmon and GPU DRM/hwmon paths are **auto-discovered**, not hard-coded.

@@ -5,7 +5,8 @@ use gtk4::prelude::*;
 use mpris::{PlaybackStatus, PlayerFinder};
 use std::time::Duration;
 
-const MAX_CHARS: usize = 50;
+pub const MAX_CHARS: usize = 50;
+pub const MAX_CHARS_COMPACT: usize = 14;
 
 pub fn track_text(artist: &str, title: &str, status: PlaybackStatus) -> String {
     let info = if !artist.is_empty() && !title.is_empty() {
@@ -16,12 +17,11 @@ pub fn track_text(artist: &str, title: &str, status: PlaybackStatus) -> String {
     if info.is_empty() {
         return info;
     }
-    let info = if status == PlaybackStatus::Playing {
+    if status == PlaybackStatus::Playing {
         info
     } else {
         format!("\u{f28b} {info}")
-    };
-    ui::truncate(&info, MAX_CHARS)
+    }
 }
 
 /// `spotifast` matches `spotifast` and instances like `spotifast.instance42`,
@@ -44,7 +44,7 @@ struct Track {
 
 /// spotifast in its own pill: equalizer while playing, fade on track change,
 /// progress line along the bottom. The pill hides when nothing plays.
-pub fn init(container: &gtk4::Box, player: &'static str) {
+pub fn init(container: &gtk4::Box, player: &'static str, max_chars: usize) {
     let label = gtk4::Label::new(None);
     label.set_use_markup(true);
     let eq = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -100,7 +100,7 @@ pub fn init(container: &gtk4::Box, player: &'static str) {
             let color = if t.playing { "#ededf6" } else { "#8b8ba3" };
             let markup = format!(
                 "<span color=\"#1DB954\">\u{f1bc}</span> <span color=\"{color}\">{}</span>",
-                ui::escape(&t.text)
+                ui::escape(&ui::truncate(&t.text, max_chars))
             );
             if markup != cache && !cache.is_empty() && !t.text.is_empty() {
                 // Restart the fade-in on a new track.
