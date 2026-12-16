@@ -211,6 +211,12 @@ impl Meter {
         self.set(back, front);
     }
 
+    /// Takes the value at once, without gliding.
+    pub fn jump(&self, front: f64) {
+        self.front.jump(front);
+        self.area.queue_draw();
+    }
+
     pub fn set(&self, back: f64, front: f64) {
         let a = self.area.clone();
         self.back.set(&self.area, back, move |_| a.queue_draw());

@@ -3,6 +3,7 @@ pub mod battery;
 pub mod brightness;
 pub mod claude;
 pub mod clock;
+pub mod dashboard;
 pub mod glow;
 pub mod media;
 pub mod mixer;
@@ -31,6 +32,8 @@ pub struct Sources {
     pub tray: Option<tray::TrayBackend>,
     pub network: network::Network,
     pub laptop: Option<Laptop>,
+    pub weather: weather::State,
+    pub media: tokio::sync::watch::Receiver<media::Track>,
 }
 
 /// Only on a machine with a battery; a desktop starts none of this.
@@ -73,6 +76,8 @@ impl Sources {
             tray: crate::runtime::init().block_on(tray::TrayBackend::new()),
             network: network::start(),
             laptop: Laptop::start(&sys_root()),
+            weather: weather::start(),
+            media: media::start("spotifast"),
         }
     }
 }

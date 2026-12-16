@@ -181,6 +181,7 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     );
 
     modules::workspaces::init(&center, monitor.connector().map(|c| c.to_string()), &[]);
+    modules::dashboard::init(&center, &panels, &sources.weather, &sources.media);
 
     let media_pill = pill(&right);
     use modules::media::{MAX_CHARS, MAX_CHARS_COMPACT};
@@ -189,12 +190,12 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     } else {
         MAX_CHARS
     };
-    modules::media::init(&media_pill, "spotifast", max_chars);
+    modules::media::init(&media_pill, &sources.media, "spotifast", max_chars);
     let info_pill = pill(&right);
     if !compact {
         modules::aqi::init(&info_pill);
     }
-    modules::weather::init(&info_pill);
+    modules::weather::init(&info_pill, &sources.weather);
     if !compact {
         modules::ping::init(&info_pill);
     }

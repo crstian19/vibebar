@@ -25,7 +25,8 @@ instead of on the CPU. `GSK_RENDERER=cairo` still forces software rendering.
 
 ## Panels
 
-The calendar, mixer, battery and usage panels are one surface per output
+The dashboard (rest the pointer on the workspaces: clock, weather, month,
+machine load, music), calendar, mixer, battery and usage panels are one surface per output
 (`src/modules/surface.rs`) that grows out of the bar and changes shape from one
 module to the next. The bar's rail climbs around it as its outline. The surface
 is mapped only while a panel is open and draws only while something moves.

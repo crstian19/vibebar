@@ -304,21 +304,13 @@ pub fn cpu(container: &gtk4::Box, compact: bool) {
         let Some((busy, total)) = cpu_jiffies(&stat) else {
             return;
         };
-        let pct = |(b, t): (u64, u64), (lb, lt): (u64, u64)| {
-            let dt = t.saturating_sub(lt);
-            if dt > 0 {
-                b.saturating_sub(lb) as f64 * 100.0 / dt as f64
-            } else {
-                0.0
-            }
-        };
-        let usage = pct((busy, total), last);
+        let usage = self::usage((busy, total), last);
         last = (busy, total);
         let cores = core_jiffies(&stat);
         let mut tip = format!("Total: {usage:.0}%");
         for (i, c) in cores.iter().enumerate() {
             let prev = last_cores.get(i).copied().unwrap_or((0, 0));
-            tip.push_str(&format!("\nCore{i}: {:.0}%", pct(*c, prev)));
+            tip.push_str(&format!("\nCore{i}: {:.0}%", self::usage(*c, prev)));
         }
         last_cores = cores;
         if btn.tooltip_text().as_deref() != Some(tip.as_str()) {
@@ -335,6 +327,44 @@ pub fn cpu(container: &gtk4::Box, compact: bool) {
             }
         });
     });
+}
+
+// --- single readings, for the dashboard ---
+
+pub fn read_jiffies() -> Option<(u64, u64)> {
+    cpu_jiffies(&std::fs::read_to_string("/proc/stat").ok()?)
+}
+
+/// Busy share in percent between two readings.
+pub fn usage(now: (u64, u64), before: (u64, u64)) -> f64 {
+    let total = now.1.saturating_sub(before.1);
+    if total == 0 {
+        return 0.0;
+    }
+    now.0.saturating_sub(before.0) as f64 * 100.0 / total as f64
+}
+
+/// Memory in use: percent and GiB.
+pub fn memory_now() -> Option<(f64, f64)> {
+    let m = MemInfo::read()?;
+    let used = m.total.saturating_sub(m.available) as f64;
+    Some((used * 100.0 / m.total.max(1) as f64, used / GIB))
+}
+
+pub fn disk_percent(path: &str) -> Option<f64> {
+    let st = nix::sys::statvfs::statvfs(path).ok()?;
+    let used = st.blocks().saturating_sub(st.blocks_free()) as f64;
+    Some(used * 100.0 / st.blocks().max(1) as f64)
+}
+
+pub fn cpu_sensor() -> Option<PathBuf> {
+    ["k10temp", "coretemp"]
+        .into_iter()
+        .find_map(|name| find_hwmon(&Sensor::HwmonName(name)))
+}
+
+pub fn celsius(input: &Path) -> Option<f64> {
+    read_number(input).map(|milli| milli / 1000.0)
 }
 
 // --- temperature ----------------------------------------------------------

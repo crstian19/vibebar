@@ -6,6 +6,7 @@ use chrono::Timelike;
 use gtk4::prelude::*;
 use serde_json::Value;
 use std::time::Duration;
+use tokio::sync::watch;
 
 const URL: &str = "https://wttr.in/Murcia?format=j1";
 const EVERY: Duration = Duration::from_secs(3600);
@@ -124,44 +125,92 @@ pub fn view(w: &Value, now_hour: u32) -> Option<(String, String)> {
     Some((text, tip.trim_end().to_string()))
 }
 
-pub fn init(container: &gtk4::Box) {
+/// The last reply, shared by every output.
+pub type State = watch::Receiver<Option<Value>>;
+
+pub struct Day {
+    pub name: String,
+    pub icon: &'static str,
+    pub max: String,
+    pub min: String,
+}
+
+pub struct Summary {
+    pub icon: &'static str,
+    pub temp: String,
+    pub feels: String,
+    pub desc: String,
+    pub days: Vec<Day>,
+}
+
+/// What the dashboard shows. A day's icon is the one of its midday.
+pub fn summary(w: &Value) -> Option<Summary> {
+    let cur = w.get("current_condition")?.get(0)?;
+    let days = w.get("weather")?.as_array()?;
+    let days = days
+        .iter()
+        .map(|day| {
+            let noon = day
+                .get("hourly")
+                .and_then(Value::as_array)
+                .and_then(|h| h.iter().find(|h| s(h, "time") == "1200"))
+                .unwrap_or(&Value::Null);
+            let date = s(day, "date");
+            Day {
+                name: chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                    .map_or_else(|_| date.to_string(), |d| d.format("%a").to_string()),
+                icon: weather_icon(s(noon, "weatherCode")),
+                max: s(day, "maxtempC").to_string(),
+                min: s(day, "mintempC").to_string(),
+            }
+        })
+        .collect();
+    Some(Summary {
+        icon: weather_icon(s(cur, "weatherCode")),
+        temp: s(cur, "temp_C").to_string(),
+        feels: s(cur, "FeelsLikeC").to_string(),
+        desc: desc(cur).trim().to_string(),
+        days,
+    })
+}
+
+pub fn init(container: &gtk4::Box, state: &State) {
     let (btn, label) = ui::label_button("");
     btn.set_widget_name("custom-weather");
-    btn.set_visible(false);
     container.append(&btn);
-
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
-    glib::MainContext::default().spawn_local(async move {
-        while let Some((text, tip)) = rx.recv().await {
-            btn.set_visible(true);
+    ui::bind(&btn, state, move |btn, data| {
+        let shown = data
+            .as_ref()
+            .and_then(|w| view(w, chrono::Local::now().hour()));
+        btn.set_visible(shown.is_some());
+        if let Some((text, tip)) = shown {
             label.set_label(&text);
             btn.set_tooltip_markup(Some(&tip));
         }
     });
+}
 
+pub fn start() -> State {
+    let (tx, rx) = watch::channel(None);
     runtime::handle().spawn(async move {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .build()
             .unwrap_or_default();
-        loop {
+        while !tx.is_closed() {
             let got = match client.get(URL).send().await {
                 Ok(resp) => resp.json::<Value>().await.ok(),
                 Err(_) => None,
             }
-            .and_then(|w| view(&w, chrono::Local::now().hour()));
-            let wait = match got {
-                Some(v) => {
-                    if tx.send(v).is_err() {
-                        break;
-                    }
-                    EVERY
-                }
-                None => RETRY,
-            };
+            .filter(|w| summary(w).is_some());
+            let wait = if got.is_some() { EVERY } else { RETRY };
+            if got.is_some() {
+                tx.send_replace(got);
+            }
             tokio::time::sleep(wait).await;
         }
     });
+    rx
 }
 
 #[cfg(test)]
@@ -196,6 +245,25 @@ mod tests {
         assert!(tip.contains("Today, 2026-12-06"));
         assert!(!tip.contains("00 ☀️"), "past hour of today is dropped");
         assert!(tip.contains("21 ⛅️ 7°  Cloudy, Rain 20%"));
+    }
+
+    #[test]
+    fn summary_takes_the_midday_icon() {
+        let w = serde_json::json!({
+            "current_condition": [{"weatherCode": "113", "FeelsLikeC": "7", "temp_C": "9",
+                "weatherDesc": [{"value": "Clear "}]}],
+            "weather": [{"date": "2026-12-16", "maxtempC": "16", "mintempC": "5",
+                "hourly": [{"time": "0", "weatherCode": "113"}, {"time": "1200", "weatherCode": "122"}]},
+                {"date": "bad", "maxtempC": "1", "mintempC": "0"}]
+        });
+        let s = summary(&w).unwrap();
+        assert_eq!(
+            (s.temp.as_str(), s.feels.as_str(), s.desc.as_str()),
+            ("9", "7", "Clear")
+        );
+        assert_eq!((s.days[0].name.as_str(), s.days[0].icon), ("Wed", "☁️"));
+        assert_eq!((s.days[1].name.as_str(), s.days[1].icon), ("bad", ""));
+        assert!(summary(&serde_json::json!({"error": "x"})).is_none());
     }
 
     #[test]

@@ -51,7 +51,7 @@ pub fn month_weeks(first: NaiveDate) -> Vec<(u32, [Option<NaiveDate>; 7])> {
     rows
 }
 
-fn month_page(first: NaiveDate, today: NaiveDate) -> gtk4::Box {
+pub fn month_page(first: NaiveDate, today: NaiveDate) -> gtk4::Box {
     let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
     let title = Label::new(Some(&first.format("%B %Y").to_string()));
     title.add_css_class("cal-title");

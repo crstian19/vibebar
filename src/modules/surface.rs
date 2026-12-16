@@ -27,6 +27,7 @@ const SIDE: f64 = FLARE + 4.0;
 /// Pointer rest on a module before its panel opens, so crossing the bar does
 /// not open anything.
 const DWELL: Duration = Duration::from_millis(110);
+const SLOW_DWELL: Duration = Duration::from_millis(350);
 /// Time to travel from the module to the panel before it closes.
 const GRACE: Duration = Duration::from_millis(260);
 const FADE_S: f64 = 0.20;
@@ -483,6 +484,8 @@ impl PanelView {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Open {
     Hover,
+    /// A longer rest, for a module that is also clicked on the way.
+    HoverSlow,
     /// By click; by hover only when another panel is already open.
     Click,
 }
@@ -594,9 +597,14 @@ impl Surface {
             if s.active.borrow().is_some() {
                 s.issue();
                 show(&anchor);
-            } else if how == Open::Hover {
+            } else if how != Open::Click {
+                let dwell = if how == Open::Hover {
+                    DWELL
+                } else {
+                    SLOW_DWELL
+                };
                 let (ticket, show, weak) = (s.issue(), show.clone(), weak.clone());
-                glib::timeout_add_local_once(DWELL, move || {
+                glib::timeout_add_local_once(dwell, move || {
                     if weak.upgrade().is_some_and(|s| s.ticket.get() == ticket) {
                         show(&anchor);
                     }
