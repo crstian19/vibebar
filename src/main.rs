@@ -10,8 +10,22 @@ mod signals;
 
 const BAR_HEIGHT: i32 = 34;
 const INPUT_REGION_WIDTH: i32 = 10_000;
+/// Outputs narrower than this (logical px) get the short bar: every module at
+/// full size needs about 1900.
+const COMPACT_BELOW: i32 = 1900;
 
-fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::Sources) {
+fn is_compact(width: i32) -> bool {
+    // 0: the compositor has not sent the geometry.
+    (1..COMPACT_BELOW).contains(&width)
+}
+
+fn create_window(
+    app: &Application,
+    monitor: &gdk4::Monitor,
+    sources: &modules::Sources,
+    controls: &std::rc::Rc<modules::controls::Controls>,
+    hub: Option<&std::rc::Rc<modules::notifications::Hub>>,
+) {
     let window = ApplicationWindow::builder()
         .application(app)
         .title("vibebar")
@@ -78,9 +92,14 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     right_spacer.set_hexpand(true);
     right.append(&right_spacer);
 
-    // Brand rail on top, bar content below. The gradient drifts in steps
-    // (VIBEBAR_RAIL=static keeps it still).
-    let animate_rail = std::env::var("VIBEBAR_RAIL").as_deref() != Ok("static");
+    // Brand rail on top, bar content below. The gradient drifts in steps, which
+    // is most of what the bar costs (2.8 % of a core against 0.3 % on a
+    // Framework 13), so a laptop keeps it still. VIBEBAR_RAIL=live|static decides.
+    let animate_rail = match std::env::var("VIBEBAR_RAIL").as_deref() {
+        Ok("static") => false,
+        Ok("live") => true,
+        _ => sources.laptop.is_none(),
+    };
     let rail = modules::glow::rail(animate_rail);
     let column = Box::new(Orientation::Vertical, 0);
     column.set_widget_name("bar");
@@ -94,12 +113,14 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     // Limit input to the bar itself, even if the compositor allocates extra surface height.
     window.connect_realize(|w| {
         if let Some(surface) = w.surface() {
-            let input_y = (w.allocated_height() - BAR_HEIGHT).max(0);
+            let input_y = (w.height() - BAR_HEIGHT).max(0);
             let rect = cairo::RectangleInt::new(0, input_y, INPUT_REGION_WIDTH, BAR_HEIGHT);
             let region = cairo::Region::create_rectangle(&rect);
             surface.set_input_region(Some(&region));
         }
     });
+
+    let panels = modules::surface::Surface::new(app, monitor);
 
     // Same layout as the old Waybar config.
     use modules::scripts::{self, Script};
@@ -120,25 +141,40 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
         l.set_valign(gtk4::Align::Center);
         left.append(&l);
     }
+    let compact = is_compact(monitor.geometry().width());
     let sys_pill = pill(&left);
     let left = &sys_pill;
-    system::disk(left, "/");
-    system::memory(left);
-    system::cpu(left);
-    system::temperature(left, "CPU", Sensor::HwmonName("k10temp"));
-    system::temperature(left, "GPU", Sensor::HwmonName("amdgpu"));
+    if !compact {
+        system::disk(left, "/");
+    }
+    system::memory(left, compact);
+    system::cpu(left, compact);
     system::temperature(
         left,
-        "NVME",
-        Sensor::DeviceDir("/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/nvme/nvme0"),
+        "CPU",
+        &[Sensor::HwmonName("k10temp"), Sensor::HwmonName("coretemp")],
+        compact,
     );
-    system::temperature(
-        left,
-        "RCKT",
-        Sensor::DeviceDir(
-            "/sys/devices/pci0000:00/0000:00:01.2/0000:02:00.2/0000:03:04.0/0000:04:00.0/nvme/nvme1",
-        ),
-    );
+    if !compact {
+        system::temperature(left, "GPU", &[Sensor::HwmonName("amdgpu")], false);
+        system::temperature(
+            left,
+            "NVME",
+            &[
+                Sensor::DeviceDir("/sys/devices/pci0000:00/0000:00:01.1/0000:01:00.0/nvme/nvme0"),
+                Sensor::HwmonName("nvme"),
+            ],
+            false,
+        );
+        system::temperature(
+            left,
+            "RCKT",
+            &[Sensor::DeviceDir(
+                "/sys/devices/pci0000:00/0000:00:01.2/0000:02:00.2/0000:03:04.0/0000:04:00.0/nvme/nvme1",
+            )],
+            false,
+        );
+    }
     scripts::init(
         left,
         Script {
@@ -151,30 +187,72 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     );
 
     modules::workspaces::init(&center, monitor.connector().map(|c| c.to_string()), &[]);
+    modules::dashboard::init(&center, &panels, &sources.weather, &sources.media);
 
     let media_pill = pill(&right);
-    modules::media::init(&media_pill, "spotifast");
+    use modules::media::{MAX_CHARS, MAX_CHARS_COMPACT};
+    let max_chars = if compact {
+        MAX_CHARS_COMPACT
+    } else {
+        MAX_CHARS
+    };
+    modules::media::init(&media_pill, &sources.media, "spotifast", max_chars);
     let info_pill = pill(&right);
-    modules::aqi::init(&info_pill);
-    modules::weather::init(&info_pill);
-    modules::ping::init(&info_pill);
+    if !compact {
+        modules::aqi::init(&info_pill);
+    }
+    modules::weather::init(&info_pill, &sources.weather);
+    if !compact {
+        modules::ping::init(&info_pill);
+    }
     // Claude on the bar; its hover card also carries NaN's credits.
     let usage = Box::new(Orientation::Horizontal, 0);
     info_pill.append(&usage);
-    let usage_card = modules::usage_card::UsageCard::new(&usage);
-    modules::claude::init(&usage, usage_card.clone());
+    let usage_card = modules::usage_card::UsageCard::new(&usage, &panels);
+    modules::claude::init(&usage, usage_card.clone(), compact);
     modules::nan::init(usage_card);
     let net_pill = pill(&right);
-    modules::pulseaudio::init(&net_pill);
+    let brightness = sources.laptop.as_ref().and_then(|l| l.brightness.as_ref());
+    let osd = modules::osd::Osd::new(&panels, &center, brightness);
+    modules::pulseaudio::init(&net_pill, &panels, &osd);
     modules::vpn::init(&net_pill);
-    modules::network::init(&net_pill, &sources.network);
+    let network = modules::network::init(&net_pill, &sources.network, compact);
+    let connections = modules::connections::Connections::attach(&panels, &network);
+    if let Some(laptop) = &sources.laptop {
+        laptop.init(&pill(&right), &panels, compact);
+    }
     let clock_pill = pill(&right);
-    modules::clock::init(&clock_pill);
+    modules::clock::init(&clock_pill, &panels);
 
     if let Some(backend) = &sources.tray {
         let tray_pill = pill(&right);
         modules::tray::init(&tray_pill, backend);
     }
+
+    let name = monitor.connector().map(|c| c.to_string());
+    let last_pill = pill(&right);
+    let notifications =
+        hub.map(|hub| modules::notifications::View::add(hub, name.clone(), &last_pill, &panels));
+    let power = modules::power_menu::PowerMenu::new(&last_pill, &panels);
+    let launcher = modules::launcher::Launcher::new(&panels, &center);
+    controls.add(modules::controls::Output {
+        name: name.clone(),
+        osd,
+        power,
+        launcher,
+        connections,
+        notifications,
+    });
+
+    // Modules hold the panel weakly; the bar's window owns it.
+    let (controls, hub) = (controls.clone(), hub.cloned());
+    window.connect_destroy(move |_| {
+        if let Some(hub) = &hub {
+            hub.remove(name.as_deref());
+        }
+        controls.remove(name.as_deref());
+        panels.close_window();
+    });
 
     window.present();
 }
@@ -218,7 +296,7 @@ fn main() {
         // Load CSS once
         let provider = gtk4::CssProvider::new();
         // Load the user's restored style.css
-        provider.load_from_data(include_str!("style.css"));
+        provider.load_from_string(include_str!("style.css"));
 
         let sources = sources.get_or_init(modules::Sources::new);
 
@@ -229,6 +307,12 @@ fn main() {
                 gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
 
+            let controls = std::rc::Rc::<modules::controls::Controls>::default();
+            let brightness = sources.laptop.as_ref().and_then(|l| l.brightness.as_ref());
+            controls.install(app, brightness);
+
+            let hub = modules::notifications::Hub::start();
+
             // Create window for each monitor
             let monitors = display.monitors();
             for i in 0..monitors.n_items() {
@@ -236,7 +320,7 @@ fn main() {
                     .item(i)
                     .and_then(|m| m.downcast::<gdk4::Monitor>().ok())
                 {
-                    create_window(app, &monitor, sources);
+                    create_window(app, &monitor, sources, &controls, hub.as_ref());
                 }
             }
         }
@@ -257,4 +341,23 @@ fn restart() -> Result<(), std::boxed::Box<dyn std::error::Error>> {
     nix::unistd::execv(&path, &args)
         .map(|never| match never {})
         .map_err(Into::into)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_compact;
+
+    #[test]
+    fn only_narrow_outputs_are_compact() {
+        let cases = [
+            (1440, true, "Framework 13 panel at scale 2"),
+            (1899, true, "just under"),
+            (1920, false, "full HD"),
+            (2560, false, "desktop"),
+            (0, false, "geometry not known yet"),
+        ];
+        for (width, want, name) in cases {
+            assert_eq!(is_compact(width), want, "{name}");
+        }
+    }
 }

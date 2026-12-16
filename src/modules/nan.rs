@@ -249,7 +249,11 @@ mod tests {
         };
         let cases = [
             ("literal key", "sk-nan_123", Some("sk-nan_123")),
-            ("env var name is resolved", "NAN_API_KEY", Some("sk-nan_fromenv")),
+            (
+                "env var name is resolved",
+                "NAN_API_KEY",
+                Some("sk-nan_fromenv"),
+            ),
             ("unset env var name is not sent", "MISSING_KEY", None),
             ("empty env var is not sent", "EMPTY_KEY", None),
             ("bad characters", "sk nan", None),

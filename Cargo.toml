@@ -5,7 +5,7 @@ edition = "2024"
 license = "WTFPL"
 
 [dependencies]
-gtk4 = "0.11"
+gtk4 = { version = "0.11", features = ["v4_12"] }
 gdk4 = "0.11"
 glib = "0.22"
 gtk4-layer-shell = "0.9"
@@ -26,6 +26,8 @@ libc = "0.2"
 nix = { version = "0.32", features = ["fs", "process", "inotify", "signal", "net"] }
 cairo-rs = "0.22"
 mpris = "2.1"
+gio-unix = { version = "0.22", features = ["v2_58"] }
+gdk-pixbuf = "0.22"
 
 [dev-dependencies]
 proptest = "1"

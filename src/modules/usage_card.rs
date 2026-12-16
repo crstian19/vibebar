@@ -3,9 +3,10 @@
 //! window's time already gone, so spending ahead of time shows at a glance
 //! (the pace idea from GodGMN's AI usage panel).
 use crate::modules::glow;
+use crate::modules::surface::{Open, Surface};
 use chrono::{DateTime, Local, Utc};
 use gtk4::prelude::*;
-use gtk4::{Align, Label, Orientation, Popover, PositionType};
+use gtk4::{Align, Label, Orientation};
 use std::rc::Rc;
 
 /// Share of a window's time already gone, 0-100, given when it resets and
@@ -106,7 +107,7 @@ fn nan_button_visible(claude_shown: bool, nan_shown: bool) -> bool {
 
 impl UsageCard {
     /// The card opens while the pointer is over `parent` (both modules' box).
-    pub fn new(parent: &gtk4::Box) -> Rc<Self> {
+    pub fn new(parent: &gtk4::Box, surface: &Rc<Surface>) -> Rc<Self> {
         let nan_label = Label::new(None);
         nan_label.set_use_markup(true);
         let nan_button = crate::modules::ui::empty_button();
@@ -115,19 +116,8 @@ impl UsageCard {
         nan_button.set_visible(false);
         parent.append(&nan_button);
 
-        let popover = Popover::builder()
-            .css_classes(vec![
-                "standard-popover".to_string(),
-                "usage-popover".to_string(),
-            ])
-            .position(PositionType::Top)
-            .autohide(false)
-            .has_arrow(false)
-            .build();
-        popover.set_parent(parent);
         let body = gtk4::Box::new(Orientation::Vertical, 10);
         body.set_size_request(260, -1);
-        crate::modules::motion::card(&popover, &body);
 
         let claude = gtk4::Box::new(Orientation::Vertical, 8);
         let claude_head = heading("CLAUDE");
@@ -154,16 +144,9 @@ impl UsageCard {
         body.append(&nan);
 
         let meters = [&five_hour, &week, &credits].map(|r| r.meter.clone());
-        popover.connect_show(move |_| meters.iter().for_each(glow::Meter::replay));
-
-        let motion = gtk4::EventControllerMotion::new();
-        let hover = crate::modules::motion::HoverCard::new(&popover);
-        {
-            let hover = hover.clone();
-            motion.connect_enter(move |_, _, _| hover.open());
-        }
-        motion.connect_leave(move |_| hover.close());
-        parent.add_controller(motion);
+        surface.attach(parent, &body, Open::Hover, move || {
+            meters.iter().for_each(glow::Meter::replay);
+        });
 
         Rc::new(UsageCard {
             claude,
@@ -268,7 +251,8 @@ impl UsageCard {
             detail += &format!(" · renews {}", when(e, now));
         }
         let share = nan::share(c, budget);
-        self.credits.set(share, elapsed_pct(end, length, now), &detail);
+        self.credits
+            .set(share, elapsed_pct(end, length, now), &detail);
         self.credits.root.set_visible(true);
         self.nan_label.set_text(&format!("NaN {share:.0}%"));
         self.place_nan_button();

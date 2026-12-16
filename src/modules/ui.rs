@@ -1,5 +1,7 @@
 use gtk4::prelude::*;
 use gtk4::{Button, Label};
+use std::cell::RefCell;
+use std::rc::Rc;
 use tokio::sync::watch;
 
 /// Keep one current value. Slow or newly attached monitors never replay a backlog.
@@ -105,6 +107,55 @@ pub fn on_extra_clicks(
         _ => {}
     });
     widget.add_controller(gesture);
+}
+
+/// Slider next to a label that unfolds on hover or scroll and folds back after
+/// a moment.
+#[derive(Clone)]
+pub struct Fold {
+    reveal: gtk4::Revealer,
+    timer: Rc<RefCell<Option<glib::SourceId>>>,
+}
+
+impl Fold {
+    pub fn new(child: &impl IsA<gtk4::Widget>) -> Self {
+        child.set_margin_start(7);
+        let reveal = gtk4::Revealer::builder()
+            .transition_type(gtk4::RevealerTransitionType::SlideRight)
+            .transition_duration(260)
+            .child(child)
+            .build();
+        Self {
+            reveal,
+            timer: Rc::default(),
+        }
+    }
+
+    pub fn widget(&self) -> &gtk4::Revealer {
+        &self.reveal
+    }
+
+    pub fn open(&self) {
+        self.reveal.set_reveal_child(true);
+        if let Some(id) = self.timer.borrow_mut().take() {
+            id.remove();
+        }
+        let (reveal, timer) = (self.reveal.clone(), self.timer.clone());
+        *self.timer.borrow_mut() = Some(glib::timeout_add_local_once(
+            std::time::Duration::from_millis(1600),
+            move || {
+                timer.borrow_mut().take();
+                reveal.set_reveal_child(false);
+            },
+        ));
+    }
+
+    pub fn open_on_hover(&self, widget: &impl IsA<gtk4::Widget>) {
+        let motion = gtk4::EventControllerMotion::new();
+        let fold = self.clone();
+        motion.connect_enter(move |_, _, _| fold.open());
+        widget.add_controller(motion);
+    }
 }
 
 /// Replaces the previous state class (warning, critical...) with a new one.
