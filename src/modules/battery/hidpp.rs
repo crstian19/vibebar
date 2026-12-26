@@ -81,6 +81,8 @@ struct Slot {
     level: Option<(u8, bool)>,
     step: Step,
     deadline: Option<Instant>,
+    /// Wireless product id from the connection notification.
+    wpid: [u8; 2],
 }
 
 impl Slot {
@@ -95,6 +97,7 @@ impl Slot {
             level: None,
             step: Step::Idle,
             deadline: None,
+            wpid: [0, 0],
         }
     }
 
@@ -156,13 +159,24 @@ impl Tracker {
             return Vec::new();
         }
         let (report, index, sub) = (packet[0], packet[1], packet[2]);
+        // Unpaired from the receiver.
+        if report == SHORT && sub == 0x40 && index != RECEIVER_INDEX {
+            self.slots.remove(&index);
+            return Vec::new();
+        }
         // Connection notification from the receiver.
         if report == SHORT && sub == 0x41 && index != RECEIVER_INDEX {
             let connected = packet[4] & 0x40 == 0;
+            let wpid = [packet[5], packet[6]];
             let slot = self
                 .slots
                 .entry(index)
                 .or_insert_with(|| Slot::new(kind(packet[4])));
+            if slot.wpid != wpid {
+                // Another device in this slot: forget what we learnt about the old one.
+                *slot = Slot::new(kind(packet[4]));
+                slot.wpid = wpid;
+            }
             slot.kind = kind(packet[4]);
             slot.connected = connected;
             if !connected {
@@ -186,8 +200,9 @@ impl Tracker {
         let Some(slot) = self.slots.get_mut(&index) else {
             return Vec::new();
         };
-        // Errors: HID++ 1.0 (short, 0x8F) or 2.0 (long, 0xFF). Give up for now.
-        if sub == 0x8F || (report == LONG && sub == 0xFF) {
+        // Errors: HID++ 1.0 (short, 0x8F) or 2.0 (long, 0xFF). Both echo the
+        // failed request's function byte; give up only when it was ours.
+        if (sub == 0x8F || (report == LONG && sub == 0xFF)) && packet[4] & 0x0F == SWID {
             slot.step = Step::Idle;
             slot.deadline = None;
             return Vec::new();
@@ -287,9 +302,17 @@ impl Tracker {
 }
 
 /// Unified Battery status and event: percentage, level flags, charging state
-/// (1 charging, 2 slow charging, 3 full on the cable).
+/// (1 charging, 2 slow charging, 3 full on the cable). Devices without a
+/// percentage send 0 and only the level flags; map those like Solaar does.
 fn level(packet: &[u8]) -> (u8, bool) {
-    (packet[4].min(100), matches!(packet[6], 1..=3))
+    let percent = match (packet[4], packet[5]) {
+        (0, flags) if flags & 0x08 != 0 => 90,
+        (0, flags) if flags & 0x04 != 0 => 50,
+        (0, flags) if flags & 0x02 != 0 => 20,
+        (0, flags) if flags & 0x01 != 0 => 5,
+        (percent, _) => percent.min(100),
+    };
+    (percent, matches!(packet[6], 1..=3))
 }
 
 /// The receiver's HID++ interface: vendor usage page 0xFF00 with the long
@@ -499,6 +522,53 @@ mod tests {
         assert!(tracker.on_packet(&reply(0, 0, SWID, &[0]), now).is_empty());
         assert_eq!(tracker.deadline(), None);
         assert!(tracker.gadgets().is_empty());
+    }
+
+    #[test]
+    fn devices_without_a_percentage_report_their_level_flags() {
+        let at = |pct, flags| level(&reply(8, 1, SWID, &[pct, flags, 0])).0;
+        assert_eq!(at(0, 0x08), 90);
+        assert_eq!(at(0, 0x04), 50);
+        assert_eq!(at(0, 0x02), 20);
+        assert_eq!(at(0, 0x01), 5);
+        assert_eq!(at(0, 0x00), 0);
+        assert_eq!(at(73, 0x04), 73, "a real percentage wins");
+        assert_eq!(at(150, 0x08), 100);
+    }
+
+    #[test]
+    fn unpairing_removes_the_device() {
+        let now = Instant::now();
+        let mut tracker = Tracker::default();
+        connect_lift(&mut tracker, now);
+        let unpaired = [SHORT, SLOT, 0x40, 0x02, 0x00, 0x00, 0x00];
+        assert!(tracker.on_packet(&unpaired, now).is_empty());
+        assert!(tracker.gadgets().is_empty());
+    }
+
+    #[test]
+    fn another_device_in_the_slot_starts_from_scratch() {
+        let now = Instant::now();
+        let mut tracker = Tracker::default();
+        connect_lift(&mut tracker, now);
+        let keyboard = [SHORT, SLOT, 0x41, 0x10, 0x01, 0x59, 0xB3];
+        let out = tracker.on_packet(&keyboard, now);
+        assert_eq!(out, vec![get_feature(SLOT, UNIFIED_BATTERY)]);
+        assert!(tracker.gadgets().is_empty(), "the mouse's level is gone");
+    }
+
+    #[test]
+    fn errors_for_other_programs_do_not_stop_us() {
+        let now = Instant::now();
+        let mut tracker = Tracker::default();
+        tracker.on_packet(&connected(0x02), now);
+        // An error answering a request with software id 1 (Solaar, say).
+        let mut theirs = reply(0, 0, 0, &[]);
+        theirs[2..6].copy_from_slice(&[0xFF, 0x00, 0x01, 0x05]);
+        assert!(tracker.on_packet(&theirs, now).is_empty());
+        assert!(tracker.deadline().is_some(), "still waiting for our answer");
+        let out = tracker.on_packet(&reply(0, 0, SWID, &[8]), now);
+        assert_eq!(out, vec![request(SLOT, 8, 1, &[])]);
     }
 
     #[test]
