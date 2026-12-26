@@ -165,6 +165,7 @@ fn create_window(app: &Application, monitor: &gdk4::Monitor, sources: &modules::
     modules::claude::init(&usage, usage_card.clone());
     modules::nan::init(usage_card);
     let net_pill = pill(&right);
+    modules::battery::init(&net_pill, &sources.battery);
     modules::pulseaudio::init(&net_pill);
     modules::vpn::init(&net_pill);
     modules::network::init(&net_pill, &sources.network);

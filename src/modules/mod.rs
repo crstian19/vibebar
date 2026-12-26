@@ -1,4 +1,5 @@
 pub mod aqi;
+pub mod battery;
 pub mod claude;
 pub mod clock;
 pub mod glow;
@@ -25,6 +26,7 @@ mod wpctl;
 pub struct Sources {
     pub tray: Option<tray::TrayBackend>,
     pub network: network::Network,
+    pub battery: battery::Battery,
 }
 
 impl Sources {
@@ -32,6 +34,7 @@ impl Sources {
         Self {
             tray: crate::runtime::init().block_on(tray::TrayBackend::new()),
             network: network::start(),
+            battery: battery::start(),
         }
     }
 }
