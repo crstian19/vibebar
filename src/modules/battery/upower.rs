@@ -58,8 +58,12 @@ pub(super) fn gadget(props: &Props) -> Option<Gadget> {
 }
 
 pub(super) async fn observe(tx: watch::Sender<Vec<Gadget>>) {
-    let Ok(bus) = gio::bus_get_future(gio::BusType::System).await else {
-        return;
+    let bus = match gio::bus_get_future(gio::BusType::System).await {
+        Ok(bus) => bus,
+        Err(error) => {
+            eprintln!("[battery] no system bus: {error}");
+            return;
+        }
     };
     let (wake, mut changed) = watch::channel(());
     // Any signal from UPower (device added or removed, a property changed,
@@ -92,7 +96,8 @@ async fn list(bus: &gio::DBusConnection) -> Option<Vec<Gadget>> {
             "EnumerateDevices",
             None,
             None,
-            gio::DBusCallFlags::NO_AUTO_START,
+            // UPower is usually started on demand: let this call start it.
+            gio::DBusCallFlags::NONE,
             3000,
         )
         .await

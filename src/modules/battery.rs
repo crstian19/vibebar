@@ -47,17 +47,20 @@ pub fn start() -> Battery {
     Battery { gadgets }
 }
 
+/// Merges both sources. A source that stops (no system bus, say) keeps its
+/// last list and the other one goes on updating the bar.
 async fn combine(
     mut upower: watch::Receiver<Vec<Gadget>>,
     mut logitech: watch::Receiver<Vec<Gadget>>,
     tx: watch::Sender<Vec<Gadget>>,
 ) {
-    loop {
+    let (mut upower_open, mut logitech_open) = (true, true);
+    while upower_open || logitech_open {
         let next = merge(&upower.borrow_and_update(), &logitech.borrow_and_update());
         ui::publish(&tx, next);
         tokio::select! {
-            changed = upower.changed() => if changed.is_err() { break },
-            changed = logitech.changed() => if changed.is_err() { break },
+            changed = upower.changed(), if upower_open => upower_open = changed.is_ok(),
+            changed = logitech.changed(), if logitech_open => logitech_open = changed.is_ok(),
         }
     }
 }
@@ -157,6 +160,30 @@ mod tests {
             percent,
             charging,
         }
+    }
+
+    #[tokio::test]
+    async fn one_source_stopping_does_not_freeze_the_other() {
+        let (upower_tx, upower) = watch::channel(Vec::new());
+        let (logitech_tx, logitech) = watch::channel(Vec::new());
+        let (tx, mut merged) = watch::channel(Vec::new());
+        let task = tokio::spawn(combine(upower, logitech, tx));
+        // Let combine reach its wait, then stop UPower and let it notice.
+        tokio::task::yield_now().await;
+        drop(upower_tx);
+        tokio::task::yield_now().await;
+        let mouse = gadget(Kind::Mouse, "LIFT", 50, false);
+        logitech_tx.send_replace(vec![mouse.clone()]);
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while merged.borrow_and_update().is_empty() {
+                merged.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the mouse reaches the bar");
+        assert_eq!(*merged.borrow(), vec![mouse]);
+        drop(logitech_tx);
+        task.await.unwrap();
     }
 
     #[test]
